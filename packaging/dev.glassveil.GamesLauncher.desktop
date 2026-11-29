@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Glassveil Games Launcher
+Comment=Glassy console-style launcher for Proton and native Linux games
+Exec=glassveil-games-launcher
+Icon=glassveil-games-launcher
+Terminal=false
+Categories=Game;
+Keywords=games;proton;steam;launcher;
+StartupNotify=true
