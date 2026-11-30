@@ -177,6 +177,41 @@ fn safe_name(name: &str) -> String {
     }
 }
 
+fn windows_runtime(
+    game: &Game,
+    protons: &[ProtonInstall],
+    default_proton: &str,
+) -> Result<(String, Vec<(String, String)>), String> {
+    let proton = pick_proton(protons, &game.proton, default_proton)?;
+    let data = model::prefix_root().join(format!("{}-{}", safe_name(&game.name), game.id));
+    fs::create_dir_all(&data).map_err(|e| format!("Cannot create Wine prefix: {e}"))?;
+    let envs = vec![
+        (
+            "STEAM_COMPAT_DATA_PATH".to_owned(),
+            data.to_string_lossy().into_owned(),
+        ),
+        (
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH".to_owned(),
+            steam_client_path().to_string_lossy().into_owned(),
+        ),
+    ];
+    Ok((proton.dir.join("proton").to_string_lossy().into_owned(), envs))
+}
+
+fn open_log(path: &Path, argv: &[String]) -> (Stdio, Stdio) {
+    let _ = fs::create_dir_all(model::log_dir());
+    match File::create(path) {
+        Ok(mut file) => {
+            let _ = writeln!(file, "$ {}", shell_words::join(argv));
+            match file.try_clone() {
+                Ok(copy) => (Stdio::from(file), Stdio::from(copy)),
+                Err(_) => (Stdio::from(file), Stdio::null()),
+            }
+        }
+        Err(_) => (Stdio::null(), Stdio::null()),
+    }
+}
+
 pub fn launch(
     game: &Game,
     protons: &[ProtonInstall],
@@ -198,20 +233,11 @@ pub fn launch(
 
     match game.kind {
         GameKind::Windows => {
-            let proton = pick_proton(protons, &game.proton, default_proton)?;
-            let data = model::prefix_root().join(format!("{}-{}", safe_name(&game.name), game.id));
-            fs::create_dir_all(&data).map_err(|e| format!("Cannot create Wine prefix: {e}"))?;
-            argv.push(proton.dir.join("proton").to_string_lossy().into_owned());
+            let (proton, prefix_envs) = windows_runtime(game, protons, default_proton)?;
+            argv.push(proton);
             argv.push("run".into());
             argv.push(game.exe.clone());
-            envs.push((
-                "STEAM_COMPAT_DATA_PATH".into(),
-                data.to_string_lossy().into_owned(),
-            ));
-            envs.push((
-                "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                steam_client_path().to_string_lossy().into_owned(),
-            ));
+            envs.extend(prefix_envs);
         }
         GameKind::Native => {
             let mode = exe
@@ -229,17 +255,7 @@ pub fn launch(
     envs.push((MARKER.into(), game.id.clone()));
 
     let log_path = model::log_path(&game.id);
-    let _ = fs::create_dir_all(model::log_dir());
-    let (out, err) = match File::create(&log_path) {
-        Ok(mut file) => {
-            let _ = writeln!(file, "$ {}", shell_words::join(&argv));
-            match file.try_clone() {
-                Ok(copy) => (Stdio::from(file), Stdio::from(copy)),
-                Err(_) => (Stdio::from(file), Stdio::null()),
-            }
-        }
-        Err(_) => (Stdio::null(), Stdio::null()),
-    };
+    let (out, err) = open_log(&log_path, &argv);
 
     let mut command = Command::new(&argv[0]);
     command
@@ -264,6 +280,47 @@ pub fn launch(
         tx,
     );
     Ok(started)
+}
+
+pub fn run_in_prefix(
+    game: &Game,
+    exe: &str,
+    protons: &[ProtonInstall],
+    default_proton: &str,
+) -> Result<(), String> {
+    if game.kind != GameKind::Windows {
+        return Err("Only Windows games have a Wine prefix.".into());
+    }
+    let target = Path::new(exe);
+    if !target.is_absolute() {
+        return Err("Use the full path of the executable.".into());
+    }
+    if !target.is_file() {
+        return Err(format!("File not found: {exe}"));
+    }
+    let (user_vars, _command_prefix) =
+        parse_extra(&game.extra).map_err(|e| format!("Invalid command line: {e}"))?;
+    let (proton, mut envs) = windows_runtime(game, protons, default_proton)?;
+    envs.extend(user_vars);
+
+    let argv = vec![proton, "run".to_owned(), exe.to_owned()];
+    let log_path = model::log_dir().join(format!("{}-prefix-exe.log", game.id));
+    let (out, err) = open_log(&log_path, &argv);
+
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .envs(envs)
+        .current_dir(target.parent().unwrap_or(Path::new("/")))
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("Failed to start: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn is_wine_helper(pid: u32) -> bool {

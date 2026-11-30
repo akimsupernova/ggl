@@ -955,6 +955,28 @@ impl App {
         }
     }
 
+    pub fn run_in_prefix(self: &Rc<Self>, id: &str, exe: &str) {
+        let (game, default_proton) = {
+            let st = self.state.borrow();
+            (
+                st.library.game(id).cloned(),
+                st.config.settings.default_proton.clone(),
+            )
+        };
+        let Some(game) = game else { return };
+
+        match launcher::run_in_prefix(&game, exe, &self.protons.borrow(), &default_proton) {
+            Ok(()) => {
+                let file = std::path::Path::new(exe)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(exe);
+                self.toast(&format!("Started {file} on the prefix of {}", game.name));
+            }
+            Err(message) => self.toast(&message),
+        }
+    }
+
     fn handle_event(self: &Rc<Self>, event: Event) {
         let Event::Exited {
             game_id,

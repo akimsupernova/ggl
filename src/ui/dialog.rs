@@ -154,6 +154,21 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         });
         actions.append(&delete);
     }
+    if editing && base.kind == GameKind::Windows {
+        let run_exe = pill_button("Run exe on prefix", "glass-pill");
+        let (app, id, weak) = (Rc::clone(app), base.id.clone(), dialog.downgrade());
+        run_exe.connect_clicked(move |_| {
+            let Some(dialog) = weak.upgrade() else { return };
+            let (app, id, weak) = (Rc::clone(&app), id.clone(), weak.clone());
+            pick_file(&dialog, "Select the exe to run on the prefix", false, move |path| {
+                app.run_in_prefix(&id, &path);
+                if let Some(dialog) = weak.upgrade() {
+                    dialog.close();
+                }
+            });
+        });
+        actions.append(&run_exe);
+    }
     actions.append(&gtk::Box::builder().hexpand(true).build());
     actions.append(&cancel);
     actions.append(&save);

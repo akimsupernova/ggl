@@ -169,7 +169,7 @@ label {
   font-size: 14px;
   font-weight: 800;
   letter-spacing: 1px;
-  box-shadow: 0 6px 20px rgba(10, 20, 90, 0.35);
+  box-shadow: none;
   text-shadow: none;
 }
 .launch-pill:hover { background-color: #eaf1ff; }
@@ -319,7 +319,7 @@ progressbar.glass-bar progress {
   font-size: 14px;
   font-weight: 800;
   letter-spacing: 1px;
-  box-shadow: 0 6px 20px rgba(120, 10, 40, 0.40);
+  box-shadow: none;
   text-shadow: none;
 }
 .stop-pill:hover { background-color: #ff8796; }
