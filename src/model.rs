@@ -23,6 +23,18 @@ pub fn library_path() -> PathBuf {
 }
 
 pub fn prefix_root() -> PathBuf {
+    glib::home_dir().join("GGL").join("prefixes")
+}
+
+pub fn prefix_path(game_id: &str) -> Option<PathBuf> {
+    let plain = !game_id.is_empty()
+        && game_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    plain.then(|| prefix_root().join(game_id))
+}
+
+pub fn legacy_prefix_root() -> PathBuf {
     glib::user_data_dir().join(APP_DIR).join("prefixes")
 }
 
@@ -264,6 +276,16 @@ pub fn fmt_when(ts: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_path_only_accepts_plain_ids() {
+        for bad in ["", ".", "..", "a/b", "../x", "x y", "a\\b"] {
+            assert!(prefix_path(bad).is_none(), "{bad:?} must be rejected");
+        }
+        let path = prefix_path("18f3a-b_2").expect("plain id");
+        assert_eq!(path.parent(), Some(prefix_root().as_path()));
+        assert!(path.ends_with("GGL/prefixes/18f3a-b_2"));
+    }
 
     fn game(id: &str, name: &str, last: i64) -> Game {
         Game {

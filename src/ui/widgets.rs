@@ -101,7 +101,6 @@ pub fn pill_button(label: &str, class: &str) -> gtk::Button {
         .build()
 }
 
-/// Pill button with a small embedded PNG icon in front of the label.
 pub fn icon_pill_button(label: &str, icon_png: &'static [u8], class: &str) -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.set_halign(gtk::Align::Center);

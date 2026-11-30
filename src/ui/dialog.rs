@@ -140,6 +140,11 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     if editing {
         let delete = pill_button("Remove game", "danger-pill");
         let armed = Rc::new(Cell::new(false));
+        let confirm_label = if base.kind == GameKind::Windows {
+            "Delete game and prefix?"
+        } else {
+            "Click again to confirm"
+        };
         let (app, id, weak) = (Rc::clone(app), base.id.clone(), dialog.downgrade());
         delete.connect_clicked(move |button| {
             if armed.get() {
@@ -149,7 +154,7 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
                 }
             } else {
                 armed.set(true);
-                button.set_label("Click again to confirm");
+                button.set_label(confirm_label);
             }
         });
         actions.append(&delete);

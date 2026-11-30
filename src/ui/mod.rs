@@ -5,7 +5,7 @@ mod widgets;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
@@ -36,6 +36,63 @@ pub fn load_css() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+}
+
+const TILE_SIZE: i32 = 120;
+const TILE_SIZE_SELECTED: i32 = 220;
+const SHELF_SPACING: i32 = 16;
+const SHELF_MARGIN: i32 = 6;
+const SHELF_SPRING: f64 = 30.0;
+const SHELF_BIAS_DECAY: f64 = 14.0;
+
+#[derive(Default)]
+struct ShelfMotion {
+    focus: f64,
+    velocity: f64,
+    target: f64,
+    scroll_bias: f64,
+    last_frame: Option<i64>,
+    running: bool,
+}
+
+fn shelf_sizes(count: usize, focus: f64) -> Vec<i32> {
+    let mut sizes = vec![TILE_SIZE; count];
+    if count == 0 {
+        return sizes;
+    }
+    let focus = focus.clamp(0.0, (count - 1) as f64);
+    let lo = focus.floor() as usize;
+    let frac = focus - lo as f64;
+    let grow = f64::from(TILE_SIZE_SELECTED - TILE_SIZE);
+    let leaving = TILE_SIZE_SELECTED - (grow * frac).round() as i32;
+    sizes[lo] = leaving;
+    if lo + 1 < count {
+        sizes[lo + 1] = TILE_SIZE + TILE_SIZE_SELECTED - leaving;
+    }
+    sizes
+}
+
+fn shelf_scroll_for(sizes: &[i32], focus: f64, page: f64) -> f64 {
+    let spacing = f64::from(SHELF_SPACING);
+    let margin = f64::from(SHELF_MARGIN);
+    let count = sizes.len();
+    let center_of = |index: usize| -> f64 {
+        let before: f64 = sizes[..index].iter().map(|s| f64::from(*s) + spacing).sum();
+        margin + before + f64::from(sizes[index]) / 2.0
+    };
+    let focus = focus.clamp(0.0, (count - 1) as f64);
+    let lo = focus.floor() as usize;
+    let frac = focus - lo as f64;
+    let center = if lo + 1 < count {
+        center_of(lo) * (1.0 - frac) + center_of(lo + 1) * frac
+    } else {
+        center_of(lo)
+    };
+    let content = sizes.iter().map(|s| f64::from(*s)).sum::<f64>()
+        + spacing * count as f64
+        + f64::from(TILE_SIZE)
+        + margin * 2.0;
+    (center - page / 2.0).clamp(0.0, (content - page).max(0.0))
 }
 
 pub struct State {
@@ -90,7 +147,7 @@ pub struct App {
     bg_flip: Cell<bool>,
     bg_current: RefCell<String>,
     toast_seq: Cell<u32>,
-    tile_anim_generation: RefCell<HashMap<String, u64>>,
+    shelf_motion: RefCell<ShelfMotion>,
     w: Widgets,
 }
 
@@ -239,10 +296,10 @@ impl Widgets {
         top_handle.set_child(Some(&top));
 
         let shelf = gtk::Box::builder()
-            .spacing(16)
+            .spacing(SHELF_SPACING)
             .valign(gtk::Align::End)
-            .margin_start(6)
-            .margin_end(6)
+            .margin_start(SHELF_MARGIN)
+            .margin_end(SHELF_MARGIN)
             .build();
         let shelf_scroll = gtk::ScrolledWindow::builder()
             .child(&shelf)
@@ -428,7 +485,7 @@ pub fn build(gtk_app: &gtk::Application) {
         bg_flip: Cell::new(false),
         bg_current: RefCell::new(String::new()),
         toast_seq: Cell::new(0),
-        tile_anim_generation: RefCell::new(HashMap::new()),
+        shelf_motion: RefCell::new(ShelfMotion::default()),
         w: widgets,
     });
 
@@ -675,7 +732,7 @@ impl App {
             self.w.tiles.borrow_mut().push((id.clone(), tile));
         }
         self.w.shelf.append(&self.build_add_tile());
-        self.update_selection();
+        self.sync_selection(false);
     }
 
     fn build_tile(self: &Rc<Self>, game: &Game) -> gtk::Overlay {
@@ -687,7 +744,7 @@ impl App {
         let texture = self.texture(art);
         let cover = cover_widget(texture.as_ref(), &game.name);
         let tile = framed(&cover, -1, -1);
-        tile.set_size_request(120, 120);
+        tile.set_size_request(TILE_SIZE, TILE_SIZE);
         tile.add_css_class("tile");
         tile.set_valign(gtk::Align::End);
 
@@ -737,7 +794,7 @@ impl App {
         let holder = gtk::Box::builder().css_classes(["cover-fallback"]).build();
         holder.append(&plus);
         let tile = framed(&holder, -1, -1);
-        tile.set_size_request(120, 120);
+        tile.set_size_request(TILE_SIZE, TILE_SIZE);
         tile.add_css_class("tile");
         tile.add_css_class("tile-add");
         tile.set_valign(gtk::Align::End);
@@ -771,53 +828,139 @@ impl App {
     }
 
     fn update_selection(self: &Rc<Self>) {
+        self.sync_selection(true);
+    }
+
+    fn sync_selection(self: &Rc<Self>, animate: bool) {
         let selected = self.state.borrow().selected.clone();
         for (id, tile) in self.w.tiles.borrow().iter() {
-            let is_selected = Some(id) == selected.as_ref();
-            if is_selected {
+            if Some(id) == selected.as_ref() {
                 tile.add_css_class("selected");
             } else {
                 tile.remove_css_class("selected");
             }
-
-            let target = if is_selected { 220 } else { 120 };
-            let start = tile.width().max(1);
-            let start = if start < 80 { 120 } else { start };
-            let id = id.clone();
-            let tile = tile.clone();
-            let app = Rc::downgrade(self);
-            let generation = {
-                let mut generations = self.tile_anim_generation.borrow_mut();
-                let next = generations.get(&id).copied().unwrap_or(0) + 1;
-                generations.insert(id.clone(), next);
-                next
-            };
-            let began = Instant::now();
-            let duration = Duration::from_millis(220);
-
-            glib::timeout_add_local(Duration::from_millis(16), move || {
-                let Some(app) = app.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                if app.tile_anim_generation.borrow().get(&id) != Some(&generation) {
-                    return glib::ControlFlow::Break;
-                }
-
-                let progress = (began.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
-                let eased = 1.0 - (1.0 - progress).powi(3); // ease-out cubic
-                let size = (start as f64 + (target - start) as f64 * eased).round() as i32;
-                tile.set_size_request(size, size);
-
-                if progress >= 1.0 {
-                    tile.set_size_request(target, target);
-                    return glib::ControlFlow::Break;
-                }
-                glib::ControlFlow::Continue
-            });
+        }
+        if animate {
+            self.animate_shelf();
+        } else {
+            self.snap_shelf();
         }
         self.update_info();
         self.update_background();
+    }
+
+    fn selected_tile_index(&self) -> Option<usize> {
+        let selected = self.state.borrow().selected.clone()?;
+        self.w
+            .tiles
+            .borrow()
+            .iter()
+            .position(|(id, _)| *id == selected)
+    }
+
+    fn snap_shelf(self: &Rc<Self>) {
+        let focus = self.selected_tile_index().unwrap_or(0) as f64;
+        {
+            let mut motion = self.shelf_motion.borrow_mut();
+            motion.focus = focus;
+            motion.target = focus;
+            motion.velocity = 0.0;
+            motion.scroll_bias = 0.0;
+        }
+        self.apply_shelf(focus, None);
         self.scroll_to_selected();
+    }
+
+    fn animate_shelf(self: &Rc<Self>) {
+        let Some(index) = self.selected_tile_index() else {
+            return;
+        };
+        {
+            let mut motion = self.shelf_motion.borrow_mut();
+            motion.target = index as f64;
+            if motion.running {
+                return;
+            }
+            motion.running = true;
+            motion.last_frame = None;
+        }
+
+        let focus = self.shelf_motion.borrow().focus;
+        let bias = self
+            .shelf_scroll_target(focus)
+            .map_or(0.0, |wanted| self.w.shelf_scroll.hadjustment().value() - wanted);
+        self.shelf_motion.borrow_mut().scroll_bias = bias;
+
+        let app = Rc::downgrade(self);
+        self.w
+            .shelf_scroll
+            .add_tick_callback(move |_, clock| match app.upgrade() {
+                Some(app) => app.step_shelf(clock.frame_time()),
+                None => glib::ControlFlow::Break,
+            });
+    }
+
+    fn step_shelf(self: &Rc<Self>, now: i64) -> glib::ControlFlow {
+        let count = self.w.tiles.borrow().len();
+        let (focus, bias, settled) = {
+            let mut m = self.shelf_motion.borrow_mut();
+            let dt = match m.last_frame {
+                Some(prev) => ((now - prev) as f64 / 1_000_000.0).clamp(0.0, 0.1),
+                None => 0.0,
+            };
+            m.last_frame = Some(now);
+
+            let target = m.target.min(count.saturating_sub(1) as f64);
+            let displacement = m.focus - target;
+            let c = m.velocity + SHELF_SPRING * displacement;
+            let decay = (-SHELF_SPRING * dt).exp();
+            let new_displacement = (displacement + c * dt) * decay;
+            m.velocity = (m.velocity - SHELF_SPRING * c * dt) * decay;
+            m.focus = target + new_displacement;
+            m.scroll_bias *= (-SHELF_BIAS_DECAY * dt).exp();
+
+            let settled = new_displacement.abs() < 0.0005
+                && m.velocity.abs() < 0.005
+                && m.scroll_bias.abs() < 0.5;
+            if settled {
+                m.focus = target;
+                m.velocity = 0.0;
+                m.scroll_bias = 0.0;
+                m.running = false;
+            }
+            (m.focus, m.scroll_bias, settled)
+        };
+
+        self.apply_shelf(focus, Some(bias));
+        if settled {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    }
+
+    fn shelf_scroll_target(&self, focus: f64) -> Option<f64> {
+        let count = self.w.tiles.borrow().len();
+        let page = self.w.shelf_scroll.hadjustment().page_size();
+        if count == 0 || page <= 0.0 {
+            return None;
+        }
+        Some(shelf_scroll_for(&shelf_sizes(count, focus), focus, page))
+    }
+
+    fn apply_shelf(&self, focus: f64, scroll_bias: Option<f64>) {
+        {
+            let tiles = self.w.tiles.borrow();
+            let sizes = shelf_sizes(tiles.len(), focus);
+            for ((_, tile), size) in tiles.iter().zip(&sizes) {
+                tile.set_size_request(*size, *size);
+            }
+        }
+        if let Some(bias) = scroll_bias {
+            if let Some(wanted) = self.shelf_scroll_target(focus) {
+                self.w.shelf_scroll.hadjustment().set_value(wanted + bias);
+            }
+        }
     }
 
     fn update_info(&self) {
@@ -907,6 +1050,9 @@ impl App {
 
         let app = Rc::clone(self);
         glib::timeout_add_local_once(Duration::from_millis(40), move || {
+            if app.shelf_motion.borrow().running {
+                return;
+            }
             let adjustment = app.w.shelf_scroll.hadjustment();
             if let Some(bounds) = tile.compute_bounds(&app.w.shelf) {
                 let center = f64::from(bounds.x()) + f64::from(bounds.width()) / 2.0;
@@ -1098,6 +1244,15 @@ impl App {
 
     pub fn remove_game(self: &Rc<Self>, id: &str) {
         {
+            let st = self.state.borrow();
+            if st.running.contains(id) {
+                let name = st.library.game(id).map_or("The game", |g| g.name.as_str()).to_owned();
+                drop(st);
+                self.toast(&format!("{name} is running. Stop it before removing it."));
+                return;
+            }
+        }
+        {
             let mut st = self.state.borrow_mut();
             st.library.remove(id);
             if st.selected.as_deref() == Some(id) {
@@ -1105,6 +1260,8 @@ impl App {
             }
             let _ = st.library.save();
         }
+        let id = id.to_owned();
+        std::thread::spawn(move || launcher::remove_prefix(&id));
         self.bg_current.borrow_mut().clear();
         self.refresh_all();
     }

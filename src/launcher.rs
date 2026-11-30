@@ -165,15 +165,42 @@ pub fn parse_extra(input: &str) -> Result<(Vec<(String, String)>, Vec<String>), 
     Ok((vars, prefix))
 }
 
-fn safe_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    if cleaned.is_empty() {
-        "game".into()
-    } else {
-        cleaned
+fn legacy_prefixes(game_id: &str) -> Vec<PathBuf> {
+    if model::prefix_path(game_id).is_none() {
+        return Vec::new();
+    }
+    let suffix = format!("-{game_id}");
+    let Ok(entries) = fs::read_dir(model::legacy_prefix_root()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+fn migrate_legacy_prefix(game_id: &str, target: &Path) {
+    if target.exists() {
+        return;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    for old in legacy_prefixes(game_id) {
+        if fs::rename(&old, target).is_ok() {
+            return;
+        }
+    }
+}
+
+pub fn remove_prefix(game_id: &str) {
+    let Some(path) = model::prefix_path(game_id) else {
+        return;
+    };
+    let _ = fs::remove_dir_all(path);
+    for old in legacy_prefixes(game_id) {
+        let _ = fs::remove_dir_all(old);
     }
 }
 
@@ -183,7 +210,8 @@ fn windows_runtime(
     default_proton: &str,
 ) -> Result<(String, Vec<(String, String)>), String> {
     let proton = pick_proton(protons, &game.proton, default_proton)?;
-    let data = model::prefix_root().join(format!("{}-{}", safe_name(&game.name), game.id));
+    let data = model::prefix_path(&game.id).ok_or("This game has an invalid id.")?;
+    migrate_legacy_prefix(&game.id, &data);
     fs::create_dir_all(&data).map_err(|e| format!("Cannot create Wine prefix: {e}"))?;
     let envs = vec![
         (

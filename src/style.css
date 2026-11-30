@@ -80,12 +80,13 @@ label {
 
 .tile {
   border-radius: 20px;
-  border: 2px solid rgba(255, 255, 255, 0.20);
+  border: 3px solid rgba(255, 255, 255, 0.20);
   box-shadow: none;
+  transition: border-color 220ms ease-out;
 }
 
 .tile.selected {
-  border: 3px solid #ffffff;
+  border-color: #ffffff;
   box-shadow: none;
 }
 
