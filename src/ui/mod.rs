@@ -13,6 +13,7 @@ use gtk::{gdk, glib};
 
 use crate::launcher::{self, Event, ProtonInstall};
 use crate::model::{self, Config, Game, GameKind, Library};
+use crate::tray::{self, TrayEvent, TrayHandle};
 use widgets::{avatar_widget, clear, cover_widget, framed, pill_button, text_label};
 
 pub const APP_ID: &str = "dev.glassveil.GamesLauncher";
@@ -84,6 +85,7 @@ pub struct App {
     pub state: RefCell<State>,
     pub protons: RefCell<Vec<ProtonInstall>>,
     tx: async_channel::Sender<Event>,
+    tray: Option<TrayHandle>,
     textures: RefCell<HashMap<String, Option<gdk::Texture>>>,
     bg_flip: Cell<bool>,
     bg_current: RefCell<String>,
@@ -405,6 +407,8 @@ pub fn build(gtk_app: &gtk::Application) {
         .build();
 
     let (tx, rx) = async_channel::unbounded();
+    let (tray_tx, tray_rx) = async_channel::unbounded();
+    let tray = tray::spawn(tray_tx);
     let widgets = Widgets::new();
     window.set_child(Some(&widgets.root));
 
@@ -419,6 +423,7 @@ pub fn build(gtk_app: &gtk::Application) {
         }),
         protons: RefCell::new(launcher::find_protons()),
         tx,
+        tray,
         textures: RefCell::new(HashMap::new()),
         bg_flip: Cell::new(false),
         bg_current: RefCell::new(String::new()),
@@ -435,6 +440,13 @@ pub fn build(gtk_app: &gtk::Application) {
     glib::spawn_future_local(async move {
         while let Ok(event) = rx.recv().await {
             listener.handle_event(event);
+        }
+    });
+
+    let tray_listener = Rc::clone(&app);
+    glib::spawn_future_local(async move {
+        while let Ok(event) = tray_rx.recv().await {
+            tray_listener.handle_tray(event);
         }
     });
 
@@ -491,7 +503,11 @@ impl App {
         self.window.add_controller(keys);
 
         let app = Rc::clone(self);
-        self.window.connect_close_request(move |_| {
+        self.window.connect_close_request(move |window| {
+            if app.tray.is_some() {
+                window.set_visible(false);
+                return glib::Propagation::Stop;
+            }
             app.flush_running();
             glib::Propagation::Proceed
         });
@@ -967,6 +983,19 @@ impl App {
         self.refresh_shelf();
         self.rebuild_recent();
         self.rebuild_profile();
+    }
+
+    fn handle_tray(self: &Rc<Self>, event: TrayEvent) {
+        match event {
+            TrayEvent::Toggle if self.window.is_visible() => self.window.set_visible(false),
+            TrayEvent::Toggle | TrayEvent::Show => self.window.present(),
+            TrayEvent::Quit => {
+                self.flush_running();
+                if let Some(application) = self.window.application() {
+                    application.quit();
+                }
+            }
+        }
     }
 
     fn flush_running(&self) {

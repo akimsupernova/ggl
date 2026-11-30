@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/glassveil.png" alt="Glassveil logo" width="120">
+  <img src="icon/glassveil-gaming.png" alt="Glassveil logo" width="120">
 </p>
 
 <h1 align="center">Glassveil Games Launcher</h1>
