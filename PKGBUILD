@@ -5,9 +5,10 @@ pkgrel=1
 pkgdesc='Glassy console-style launcher for Proton and native Linux games'
 arch=('x86_64')
 license=('MIT')
-depends=('gtk4' 'glibc' 'gcc-libs')
+depends=('gtk4' 'glibc' 'gcc-libs' 'curl')
 makedepends=('cargo')
 optdepends=(
+  'legendary: log in with Epic Games and download your games'
   'steam: provides official Proton versions'
   'xdg-desktop-portal-gtk: native file chooser dialogs'
   'gamemode: use "gamemoderun" in the command box'

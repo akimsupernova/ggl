@@ -1,4 +1,7 @@
 mod dialog;
+mod downloads;
+mod fade;
+mod net;
 mod pages;
 mod widgets;
 
@@ -11,17 +14,21 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
+use crate::artwork;
+use crate::epic;
 use crate::launcher::{self, Event, ProtonInstall};
 use crate::model::{self, Config, Game, GameKind, Library};
 use crate::tray::{self, TrayEvent, TrayHandle};
+use net::{Download, EpicState, NetEvent};
 use widgets::{avatar_widget, clear, cover_widget, framed, pill_button, text_label};
 
 pub const APP_ID: &str = "dev.glassveil.GamesLauncher";
 const CSS: &str = include_str!("../style.css");
 
-const PAGES: [(&str, &str); 4] = [
+const PAGES: [(&str, &str); 5] = [
     ("library", "Library"),
     ("recent", "History"),
+    ("downloads", "Downloads"),
     ("profile", "Profile"),
     ("settings", "Settings"),
 ];
@@ -131,6 +138,7 @@ struct Widgets {
     add_btn: gtk::Button,
     search: gtk::SearchEntry,
     recent_box: gtk::Box,
+    downloads_box: gtk::Box,
     profile_box: gtk::Box,
     settings_box: gtk::Box,
     toast_label: gtk::Label,
@@ -143,6 +151,14 @@ pub struct App {
     pub protons: RefCell<Vec<ProtonInstall>>,
     tx: async_channel::Sender<Event>,
     tray: Option<TrayHandle>,
+    net: async_channel::Sender<NetEvent>,
+    epic_state: RefCell<EpicState>,
+    epic_work: RefCell<String>,
+    epic_library: RefCell<Vec<epic::EpicGame>>,
+    downloads: RefCell<Vec<Download>>,
+    dl_widgets: RefCell<HashMap<String, (gtk::ProgressBar, gtk::Label)>>,
+    art_inflight: RefCell<HashSet<String>>,
+    art_refresh_pending: Cell<bool>,
     textures: RefCell<HashMap<String, Option<gdk::Texture>>>,
     bg_flip: Cell<bool>,
     bg_current: RefCell<String>,
@@ -308,6 +324,9 @@ impl Widgets {
             .min_content_height(270)
             .hexpand(true)
             .build();
+        let shelf_fade = fade::FadeEdges::new();
+        shelf_fade.append(&shelf_scroll);
+        shelf_fade.follow(&shelf_scroll.hadjustment());
 
         let title = text_label("", "game-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -357,10 +376,11 @@ impl Widgets {
 
         let library_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         library_page.append(&gtk::Box::builder().vexpand(true).build());
-        library_page.append(&shelf_scroll);
+        library_page.append(&shelf_fade);
         library_page.append(&info);
 
         let recent_box = page_box();
+        let downloads_box = page_box();
         let profile_box = page_box();
         let settings_box = page_box();
 
@@ -372,9 +392,11 @@ impl Widgets {
             .build();
         stack.add_named(&library_page, Some("library"));
         let recent = frosted(&recent_box);
+        let downloads = frosted(&downloads_box);
         let profile_card = frosted(&profile_box);
         let settings = frosted(&settings_box);
         stack.add_named(&scrolled_page(&recent.0), Some("recent"));
+        stack.add_named(&scrolled_page(&downloads.0), Some("downloads"));
         stack.add_named(&scrolled_page(&profile_card.0), Some("profile"));
         stack.add_named(&scrolled_page(&settings.0), Some("settings"));
 
@@ -405,10 +427,15 @@ impl Widgets {
         root.add_overlay(&content);
         root.set_measure_overlay(&content, true);
         root.add_overlay(&toast);
-        for (frame, fixed, backdrop) in [&recent, &profile_card, &settings] {
+        for (frame, fixed, backdrop) in [&recent, &downloads, &profile_card, &settings] {
             track_backdrop(frame, fixed, backdrop, &root);
         }
-        let backdrops = vec![recent.2.clone(), profile_card.2.clone(), settings.2.clone()];
+        let backdrops = vec![
+            recent.2.clone(),
+            downloads.2.clone(),
+            profile_card.2.clone(),
+            settings.2.clone(),
+        ];
 
         Self {
             root,
@@ -438,6 +465,7 @@ impl Widgets {
             add_btn,
             search,
             recent_box,
+            downloads_box,
             profile_box,
             settings_box,
             toast_label,
@@ -465,6 +493,7 @@ pub fn build(gtk_app: &gtk::Application) {
 
     let (tx, rx) = async_channel::unbounded();
     let (tray_tx, tray_rx) = async_channel::unbounded();
+    let (net_tx, net_rx) = async_channel::unbounded();
     let tray = tray::spawn(tray_tx);
     let widgets = Widgets::new();
     window.set_child(Some(&widgets.root));
@@ -481,6 +510,14 @@ pub fn build(gtk_app: &gtk::Application) {
         protons: RefCell::new(launcher::find_protons()),
         tx,
         tray,
+        net: net_tx,
+        epic_state: RefCell::new(EpicState::Unknown),
+        epic_work: RefCell::new(String::new()),
+        epic_library: RefCell::new(Vec::new()),
+        downloads: RefCell::new(Vec::new()),
+        dl_widgets: RefCell::new(HashMap::new()),
+        art_inflight: RefCell::new(HashSet::new()),
+        art_refresh_pending: Cell::new(false),
         textures: RefCell::new(HashMap::new()),
         bg_flip: Cell::new(false),
         bg_current: RefCell::new(String::new()),
@@ -506,6 +543,14 @@ pub fn build(gtk_app: &gtk::Application) {
             tray_listener.handle_tray(event);
         }
     });
+
+    let net_listener = Rc::clone(&app);
+    glib::spawn_future_local(async move {
+        while let Ok(event) = net_rx.recv().await {
+            net_listener.handle_net(event);
+        }
+    });
+    app.start_background_work();
 
     if fullscreen {
         window.fullscreen();
@@ -630,7 +675,14 @@ impl App {
     fn show_page(self: &Rc<Self>, page: &str) {
         match page {
             "recent" => self.rebuild_recent(),
-            "profile" => self.rebuild_profile(),
+            "downloads" => {
+                self.ensure_epic_status();
+                self.rebuild_downloads();
+            }
+            "profile" => {
+                self.ensure_epic_status();
+                self.rebuild_profile();
+            }
             "settings" => self.rebuild_settings(),
             _ => {}
         }
@@ -644,6 +696,7 @@ impl App {
         self.refresh_header();
         self.refresh_shelf();
         self.rebuild_recent();
+        self.rebuild_downloads();
         self.rebuild_profile();
         self.rebuild_settings();
     }
@@ -754,6 +807,16 @@ impl App {
                 .halign(gtk::Align::Start)
                 .valign(gtk::Align::Start)
                 .css_classes(["tile-badge"])
+                .build();
+            tile.add_overlay(&badge);
+        }
+        if game.needs_download() {
+            let text = if self.download_active(&game.epic_app) { "↓ DOWNLOADING" } else { "↓ GET" };
+            let badge = gtk::Label::builder()
+                .label(text)
+                .halign(gtk::Align::Start)
+                .valign(gtk::Align::Start)
+                .css_classes(["tile-badge", "tile-badge-get"])
                 .build();
             tile.add_overlay(&badge);
         }
@@ -984,7 +1047,24 @@ impl App {
         w.stat_last.set_text(&model::fmt_when(game.last_played));
         w.stat_launches.set_text(&game.launches.to_string());
         w.playing.set_visible(running);
-        w.play_btn.set_label(if running { "STOP" } else { "PLAY" });
+        let download = if game.needs_download() {
+            self.download_for(&game.epic_app)
+        } else {
+            None
+        };
+        let label = if game.needs_download() {
+            match &download {
+                Some(dl) if dl.percent > 0.0 => format!("DOWNLOADING {:.0}%", dl.percent),
+                Some(_) => "QUEUED".to_owned(),
+                None => "DOWNLOAD".to_owned(),
+            }
+        } else if running {
+            "STOP".to_owned()
+        } else {
+            "PLAY".to_owned()
+        };
+        w.play_btn.set_label(&label);
+        w.play_btn.set_sensitive(download.is_none());
         if running {
             w.play_btn.remove_css_class("launch-pill");
             w.play_btn.add_css_class("stop-pill");
@@ -993,6 +1073,7 @@ impl App {
             w.play_btn.add_css_class("launch-pill");
         }
         w.platform.set_text(&match game.kind {
+            _ if game.needs_download() => "Epic Games · Not installed".to_owned(),
             GameKind::Native => "Native Linux".to_owned(),
             GameKind::Windows if game.proton.is_empty() => "Windows · Proton (default)".to_owned(),
             GameKind::Windows => format!("Windows · {}", game.proton),
@@ -1082,6 +1163,10 @@ impl App {
         let Some(game) = game else { return };
         if running {
             self.toast(&format!("{} is running. Press STOP to close it.", game.name));
+            return;
+        }
+        if game.needs_download() {
+            self.epic_install(&game.epic_app, &game.name);
             return;
         }
 
@@ -1232,6 +1317,7 @@ impl App {
 
     pub fn upsert_game(self: &Rc<Self>, game: Game) {
         let id = game.id.clone();
+        let art_id = id.clone();
         {
             let mut st = self.state.borrow_mut();
             st.library.upsert(game);
@@ -1240,6 +1326,7 @@ impl App {
         }
         self.bg_current.borrow_mut().clear();
         self.refresh_all();
+        self.autofill_artwork(&art_id);
     }
 
     pub fn remove_game(self: &Rc<Self>, id: &str) {
@@ -1252,16 +1339,39 @@ impl App {
                 return;
             }
         }
+        let (is_epic, needs_download) = {
+            let st = self.state.borrow();
+            let game = st.library.game(id);
+            (
+                game.is_some_and(Game::is_epic),
+                game.is_some_and(Game::needs_download),
+            )
+        };
+        if needs_download {
+            self.toast("Games from your Epic account stay in the library until you log out.");
+            return;
+        }
         {
             let mut st = self.state.borrow_mut();
-            st.library.remove(id);
-            if st.selected.as_deref() == Some(id) {
-                st.selected = None;
+            if is_epic {
+                if let Some(game) = st.library.games.iter_mut().find(|g| g.id == id) {
+                    game.exe.clear();
+                }
+            } else {
+                st.library.remove(id);
+                if st.selected.as_deref() == Some(id) {
+                    st.selected = None;
+                }
             }
             let _ = st.library.save();
         }
         let id = id.to_owned();
-        std::thread::spawn(move || launcher::remove_prefix(&id));
+        std::thread::spawn(move || {
+            launcher::remove_prefix(&id);
+            if !is_epic {
+                artwork::remove(&id);
+            }
+        });
         self.bg_current.borrow_mut().clear();
         self.refresh_all();
     }

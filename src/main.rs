@@ -1,3 +1,5 @@
+mod artwork;
+mod epic;
 mod launcher;
 mod model;
 mod tray;

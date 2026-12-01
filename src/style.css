@@ -340,3 +340,7 @@ progressbar.glass-bar progress {
   border-radius: 26px;
   padding: 22px;
 }
+
+.tile-badge-get {
+  color: #9fd0ff;
+}

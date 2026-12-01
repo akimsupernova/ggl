@@ -103,7 +103,7 @@ impl App {
             top.truncate(5);
             (
                 st.config.profile.clone(),
-                st.library.games.len(),
+                st.library.games.iter().filter(|g| !g.needs_download()).count(),
                 st.library.sessions.len(),
                 st.library.total_playtime(),
                 top,
@@ -172,6 +172,7 @@ impl App {
         head.append(&avatar);
         head.append(&fields);
         page.append(&head);
+        self.append_epic_account(page);
 
         let cards = gtk::Box::builder().spacing(12).homogeneous(true).build();
         cards.append(&stat_card("Total playtime", &model::fmt_duration(total)));
@@ -276,10 +277,31 @@ impl App {
         switch_row.append(&switch_label);
         switch_row.append(&switch);
         page.append(&switch_row);
+
+        let art_switch = gtk::Switch::builder()
+            .active(!self.state.borrow().config.settings.artwork_off)
+            .valign(gtk::Align::Center)
+            .css_classes(["glass-switch"])
+            .build();
+        let app = Rc::clone(self);
+        art_switch.connect_active_notify(move |s| {
+            app.state.borrow_mut().config.settings.artwork_off = !s.is_active();
+            app.save_config();
+            if s.is_active() {
+                app.autofill_missing_artwork();
+            }
+        });
+        let art_label = text_label("Auto fill cover and background", "row-title");
+        art_label.set_hexpand(true);
+        let art_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        art_row.set_margin_top(6);
+        art_row.append(&art_label);
+        art_row.append(&art_switch);
+        page.append(&art_row);
         self.append_about(page);
     }
 
-    fn open_link(self: &Rc<Self>, uri: &str) {
+    pub(super) fn open_link(self: &Rc<Self>, uri: &str) {
         let app = Rc::clone(self);
         gtk::UriLauncher::new(uri).launch(
             Some(&self.window),

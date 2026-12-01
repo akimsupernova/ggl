@@ -38,6 +38,14 @@ pub fn legacy_prefix_root() -> PathBuf {
     glib::user_data_dir().join(APP_DIR).join("prefixes")
 }
 
+pub fn artwork_dir() -> PathBuf {
+    glib::user_data_dir().join(APP_DIR).join("artwork")
+}
+
+pub fn games_root() -> PathBuf {
+    glib::home_dir().join("GGL").join("games")
+}
+
 pub fn log_dir() -> PathBuf {
     glib::user_data_dir().join(APP_DIR).join("logs")
 }
@@ -104,10 +112,22 @@ pub struct Game {
     pub extra: String,
     pub cover: String,
     pub background: String,
+    pub epic_app: String,
+    pub art_checked: bool,
     pub playtime_secs: u64,
     pub launches: u32,
     pub last_played: i64,
     pub session_start: i64,
+}
+
+impl Game {
+    pub fn is_epic(&self) -> bool {
+        !self.epic_app.is_empty()
+    }
+
+    pub fn needs_download(&self) -> bool {
+        self.is_epic() && self.exe.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,8 +176,35 @@ impl Library {
             .iter()
             .filter(|g| needle.is_empty() || g.name.to_lowercase().contains(&needle))
             .collect();
-        games.sort_by_key(|g| Reverse(g.last_played));
+        games.sort_by_key(|g| (Reverse(g.last_played), g.needs_download()));
         games.into_iter().map(|g| g.id.clone()).collect()
+    }
+
+    pub fn sync_epic(&mut self, owned: &[(String, String)]) -> Vec<String> {
+        let mut added = Vec::new();
+        for (app_name, title) in owned {
+            if self.games.iter().any(|g| g.epic_app == *app_name) {
+                continue;
+            }
+            let id = new_id();
+            self.games.push(Game {
+                id: id.clone(),
+                name: title.clone(),
+                kind: GameKind::Windows,
+                epic_app: app_name.clone(),
+                ..Default::default()
+            });
+            added.push(id);
+        }
+        self.games
+            .retain(|g| !g.needs_download() || owned.iter().any(|(app, _)| *app == g.epic_app));
+        added
+    }
+
+    pub fn drop_uninstalled_epic(&mut self) -> bool {
+        let before = self.games.len();
+        self.games.retain(|g| !g.needs_download());
+        self.games.len() != before
     }
 
     pub fn record_launch(&mut self, id: &str, now: i64) {
@@ -220,6 +267,7 @@ impl Default for Profile {
 pub struct Settings {
     pub default_proton: String,
     pub fullscreen: bool,
+    pub artwork_off: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -285,6 +333,60 @@ mod tests {
         let path = prefix_path("18f3a-b_2").expect("plain id");
         assert_eq!(path.parent(), Some(prefix_root().as_path()));
         assert!(path.ends_with("GGL/prefixes/18f3a-b_2"));
+    }
+
+    #[test]
+    fn sync_epic_adds_new_games_and_drops_missing_ones() {
+        let mut local = game("local", "Local game", 0);
+        local.exe = "/games/local".into();
+        let mut installed = game("inst", "Installed", 0);
+        installed.epic_app = "inst_app".into();
+        installed.exe = "/games/inst.exe".into();
+        let mut refunded = game("gone", "Refunded", 0);
+        refunded.epic_app = "gone_app".into();
+        let mut lib = Library {
+            games: vec![local, installed, refunded],
+            ..Default::default()
+        };
+
+        let owned = vec![
+            ("inst_app".to_owned(), "Installed".to_owned()),
+            ("new_app".to_owned(), "New".to_owned()),
+        ];
+        let added = lib.sync_epic(&owned);
+
+        assert_eq!(added.len(), 1);
+        let names: Vec<&str> = lib.games.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Local game", "Installed", "New"]);
+        assert!(lib.game(&added[0]).is_some_and(Game::needs_download));
+        assert!(lib.sync_epic(&owned).is_empty());
+    }
+
+    #[test]
+    fn logging_out_keeps_only_installed_epic_games() {
+        let mut installed = game("a", "Installed", 0);
+        installed.epic_app = "a_app".into();
+        installed.exe = "/games/a.exe".into();
+        let mut waiting = game("b", "Waiting", 0);
+        waiting.epic_app = "b_app".into();
+        let mut lib = Library {
+            games: vec![installed, waiting, game("c", "Local", 0)],
+            ..Default::default()
+        };
+        assert!(lib.drop_uninstalled_epic());
+        assert_eq!(lib.games.len(), 2);
+        assert!(!lib.drop_uninstalled_epic());
+    }
+
+    #[test]
+    fn games_to_download_come_last() {
+        let mut waiting = game("w", "Waiting", 0);
+        waiting.epic_app = "w_app".into();
+        let lib = Library {
+            games: vec![waiting, game("p", "Played", 50), game("n", "Never played", 0)],
+            ..Default::default()
+        };
+        assert_eq!(lib.ordered_ids(""), ["p", "n", "w"]);
     }
 
     fn game(id: &str, name: &str, last: i64) -> Game {

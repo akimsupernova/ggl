@@ -32,9 +32,11 @@ It runs Windows games through Proton and native Linux games directly.
 - One-line box for environment variables and a command prefix, for example
   `WINEDLLOVERRIDES="dinput8=n,b" gamemoderun`
 - Playtime per game, launch counter and a game history
-- PLAY turns into STOP while a game runs, even for launchers that hand over to another process
 - Custom profile: display name, title badge and profile picture
 - Search, keyboard control and fullscreen
+- Epic Games: log in from the Profile tab
+- Downloads tab
+- Auto fill for cover and background from Epic and the Steam store
 
 ## Install (Arch Linux)
 
@@ -44,7 +46,7 @@ Download the latest `glassveil-games-launcher-*-x86_64.pkg.tar.zst` from the
 [Releases page](https://github.com/akimsupernova/ggl/releases/latest).
 
 ```bash
-sudo pacman -U glassveil-games-launcher-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U glassveil-games-launcher-*-x86_64.pkg.tar.zst
 ```
 
 Replace the file name with the version you downloaded.
@@ -56,8 +58,23 @@ sudo pacman -S --needed base-devel git rust gtk4
 git clone https://github.com/akimsupernova/ggl
 cd ggl
 makepkg -f
-sudo pacman -U glassveil-games-launcher-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U glassveil-games-launcher-*-x86_64.pkg.tar.zst
 ```
+
+## Epic Games
+
+Epic support uses [Legendary](https://github.com/legendary-gl/legendary), so install the
+`legendary` package first.
+
+1. Open the Profile tab and press **Open Epic login page**.
+2. Sign in, then copy the **authorization code** value from the page (or the whole page text)
+   and paste it into the launcher.
+3. Your games appear in the Library after a short sync. Select one and press download/play,
+   progress is shown in the Downloads tab. Games are installed in `~/GGL/games/`.
+
+Removing any games from the launcher deletes its prefix but keeps the game files. **Make sure to delete the game files manually if you want to free up space.**
+
+Artwork is looked up on the Steam store with `curl` and can be switched off in Settings.
 
 ## Keys
 
@@ -72,15 +89,17 @@ sudo pacman -U glassveil-games-launcher-0.2.0-1-x86_64.pkg.tar.zst
 
 ## Command box
 
-Leading `KEY=VALUE` tokens become environment variables. Anything after them is
+Leading `KEY=VALUE` tokens become environment variables. Anything after is
 run as a prefix before the game (or before Proton for Windows games).
 
 ## Where things live
 
 - Config and profile: `~/.config/glassveil-games-launcher/config.json`
 - Library and history: `~/.local/share/glassveil-games-launcher/library.json`
-- Wine prefixes, one per game: `~/.local/share/glassveil-games-launcher/prefixes/`
-- Game logs, one per game: `~/.local/share/glassveil-games-launcher/logs/`
+- Wine prefixes: `~/GGL/prefixes/`
+- Epic game installs: `~/GGL/games/`
+- Downloaded artwork: `~/.local/share/glassveil-games-launcher/artwork/`
+- Game logs: `~/.local/share/glassveil-games-launcher/logs/`
 - Proton is detected in Steam's `compatibilitytools.d` and `steamapps/common`
   (native and Flatpak) and in `/usr/share/steam/compatibilitytools.d`.
 

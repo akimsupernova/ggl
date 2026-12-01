@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk::gdk;
+use gtk::{gdk, glib};
 
 use super::widgets::{glass_entry, pick_file, pill_button, text_label};
 use super::App;
+use crate::artwork;
 use crate::model::{self, Game, GameKind};
 
 const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "bat", "msi", "cmd"];
@@ -137,10 +138,12 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     let cancel = pill_button("Cancel", "glass-pill");
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     actions.set_margin_top(-6);
-    if editing {
+    if editing && !base.needs_download() {
         let delete = pill_button("Remove game", "danger-pill");
         let armed = Rc::new(Cell::new(false));
-        let confirm_label = if base.kind == GameKind::Windows {
+        let confirm_label = if base.is_epic() {
+            "Remove (files stay)?"
+        } else if base.kind == GameKind::Windows {
             "Delete game and prefix?"
         } else {
             "Click again to confirm"
@@ -159,7 +162,7 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         });
         actions.append(&delete);
     }
-    if editing && base.kind == GameKind::Windows {
+    if editing && base.kind == GameKind::Windows && !base.exe.is_empty() {
         let run_exe = pill_button("Run exe on prefix", "glass-pill");
         let (app, id, weak) = (Rc::clone(app), base.id.clone(), dialog.downgrade());
         run_exe.connect_clicked(move |_| {
@@ -191,7 +194,7 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
                 error.set_text("Enter a name for the game.");
                 return;
             }
-            if !Path::new(&exe_text).is_file() {
+            if !(base.needs_download() && exe_text.is_empty()) && !Path::new(&exe_text).is_file() {
                 error.set_text("Executable not found. Use the full path or press Browse.");
                 return;
             }
@@ -263,6 +266,86 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     card.append(&browse_row(&cover, &cover_browse));
     card.append(&text_label("BACKGROUND", "field-label"));
     card.append(&browse_row(&background, &background_browse));
+
+    let autofill = pill_button("Auto fill artwork", "glass-pill");
+    autofill.set_halign(gtk::Align::Start);
+    {
+        let (app, cover, background, error) =
+            (Rc::clone(app), cover.clone(), background.clone(), error.clone());
+        let (name, id, epic_app) = (name.clone(), base.id.clone(), base.epic_app.clone());
+        autofill.connect_clicked(move |button| {
+            let name_text = name.text().trim().to_owned();
+            if name_text.is_empty() {
+                error.set_text("Enter the game name first.");
+                return;
+            }
+            let want_cover = cover.text().trim().is_empty();
+            let want_background = background.text().trim().is_empty();
+            if !want_cover && !want_background {
+                error.set_text("Cover and background are already set. Clear a field to fill it automatically.");
+                return;
+            }
+            error.set_text("");
+            button.set_sensitive(false);
+            button.set_label("Searching...");
+
+            let urls = {
+                let library = app.epic_library.borrow();
+                let epic = library
+                    .iter()
+                    .find(|e| !epic_app.is_empty() && e.app_name == epic_app);
+                let urls = (
+                    epic.map(|e| e.cover_urls.clone()).unwrap_or_default(),
+                    epic.map(|e| e.background_urls.clone()).unwrap_or_default(),
+                );
+                urls
+            };
+            let (cover_urls, background_urls) = urls;
+            let (tx, rx) = async_channel::bounded(1);
+            let job_id = id.clone();
+            std::thread::spawn(move || {
+                let art = artwork::fetch(&artwork::Request {
+                    game_id: &job_id,
+                    name: &name_text,
+                    want_cover,
+                    want_background,
+                    cover_urls: &cover_urls,
+                    background_urls: &background_urls,
+                });
+                let _ = tx.send_blocking(art);
+            });
+
+            let (button, cover, background, error, app) = (
+                button.clone(),
+                cover.clone(),
+                background.clone(),
+                error.clone(),
+                Rc::clone(&app),
+            );
+            glib::spawn_future_local(async move {
+                let Ok(art) = rx.recv().await else { return };
+                button.set_sensitive(true);
+                button.set_label("Auto fill artwork");
+                let mut found = false;
+                if let Some(path) = art.cover {
+                    let path = path.to_string_lossy().into_owned();
+                    app.forget_texture(&path);
+                    cover.set_text(&path);
+                    found = true;
+                }
+                if let Some(path) = art.background {
+                    let path = path.to_string_lossy().into_owned();
+                    app.forget_texture(&path);
+                    background.set_text(&path);
+                    found = true;
+                }
+                if !found {
+                    error.set_text("No artwork found for this name.");
+                }
+            });
+        });
+    }
+    card.append(&autofill);
 
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
