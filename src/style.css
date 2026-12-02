@@ -325,6 +325,22 @@ progressbar.glass-bar progress {
 }
 .stop-pill:hover { background-color: #ff8796; }
 
+.loading-pill,
+.loading-pill:disabled {
+  background-color: #34d399;
+  background-image: none;
+  color: #053b2a;
+  border: none;
+  border-radius: 999px;
+  padding: 10px 34px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  box-shadow: none;
+  text-shadow: none;
+  opacity: 1;
+}
+
 .frost-frame {
   border: 1px solid rgba(255, 255, 255, 0.26);
   border-radius: 26px;

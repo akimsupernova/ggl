@@ -108,6 +108,7 @@ pub struct State {
     pub selected: Option<String>,
     pub filter: String,
     pub running: HashSet<String>,
+    pub launching: HashSet<String>,
 }
 
 struct Widgets {
@@ -506,6 +507,7 @@ pub fn build(gtk_app: &gtk::Application) {
             selected,
             filter: String::new(),
             running: HashSet::new(),
+            launching: HashSet::new(),
         }),
         protons: RefCell::new(launcher::find_protons()),
         tx,
@@ -1041,7 +1043,13 @@ impl App {
             return;
         };
 
-        let running = self.state.borrow().running.contains(&game.id);
+        let (running, launching) = {
+            let st = self.state.borrow();
+            (
+                st.running.contains(&game.id),
+                st.launching.contains(&game.id),
+            )
+        };
         w.title.set_text(&game.name);
         w.stat_time.set_text(&model::fmt_duration(game.playtime_secs));
         w.stat_last.set_text(&model::fmt_when(game.last_played));
@@ -1058,20 +1066,25 @@ impl App {
                 Some(_) => "QUEUED".to_owned(),
                 None => "DOWNLOAD".to_owned(),
             }
+        } else if launching {
+            "LOADING".to_owned()
         } else if running {
             "STOP".to_owned()
         } else {
             "PLAY".to_owned()
         };
         w.play_btn.set_label(&label);
-        w.play_btn.set_sensitive(download.is_none());
-        if running {
-            w.play_btn.remove_css_class("launch-pill");
-            w.play_btn.add_css_class("stop-pill");
-        } else {
-            w.play_btn.remove_css_class("stop-pill");
-            w.play_btn.add_css_class("launch-pill");
+        w.play_btn.set_sensitive(download.is_none() && !launching);
+        for class in ["launch-pill", "stop-pill", "loading-pill"] {
+            w.play_btn.remove_css_class(class);
         }
+        w.play_btn.add_css_class(if launching {
+            "loading-pill"
+        } else if running {
+            "stop-pill"
+        } else {
+            "launch-pill"
+        });
         w.platform.set_text(&match game.kind {
             _ if game.needs_download() => "Epic Games · Not installed".to_owned(),
             GameKind::Native => "Native Linux".to_owned(),
@@ -1152,15 +1165,18 @@ impl App {
     }
 
     pub fn play(self: &Rc<Self>, id: &str) {
-        let (game, default_proton, running) = {
+        let (game, running, launching) = {
             let st = self.state.borrow();
             (
                 st.library.game(id).cloned(),
-                st.config.settings.default_proton.clone(),
                 st.running.contains(id),
+                st.launching.contains(id),
             )
         };
         let Some(game) = game else { return };
+        if launching {
+            return;
+        }
         if running {
             self.toast(&format!("{} is running. Press STOP to close it.", game.name));
             return;
@@ -1170,13 +1186,49 @@ impl App {
             return;
         }
 
-        let result = launcher::launch(&game, &self.protons.borrow(), &default_proton, self.tx.clone());
+        if game.is_epic() {
+            self.state.borrow_mut().launching.insert(id.to_owned());
+            self.update_info();
+            let net = self.net.clone();
+            let game_id = id.to_owned();
+            let app_name = game.epic_app.clone();
+            std::thread::spawn(move || {
+                let result = epic::launch_args(&app_name);
+                let _ = net.send_blocking(NetEvent::EpicLaunchArgs { game_id, result });
+            });
+            return;
+        }
+        self.start_game(&game, Vec::new());
+    }
+
+    pub fn epic_launch_ready(self: &Rc<Self>, id: &str, result: Result<Vec<String>, String>) {
+        self.state.borrow_mut().launching.remove(id);
+        let game = self.state.borrow().library.game(id).cloned();
+        match (game, result) {
+            (Some(game), Ok(args)) => self.start_game(&game, args),
+            (_, Err(message)) => {
+                self.toast(&message);
+                self.update_info();
+            }
+            (None, Ok(_)) => self.update_info(),
+        }
+    }
+
+    fn start_game(self: &Rc<Self>, game: &Game, game_args: Vec<String>) {
+        let default_proton = self.state.borrow().config.settings.default_proton.clone();
+        let result = launcher::launch(
+            game,
+            &self.protons.borrow(),
+            &default_proton,
+            self.tx.clone(),
+            game_args,
+        );
         match result {
             Ok(started) => {
                 {
                     let mut st = self.state.borrow_mut();
-                    st.running.insert(id.to_owned());
-                    st.library.record_launch(id, started);
+                    st.running.insert(game.id.clone());
+                    st.library.record_launch(&game.id, started);
                     let _ = st.library.save();
                 }
                 self.toast(&format!("Launching {}…", game.name));
@@ -1184,6 +1236,7 @@ impl App {
             }
             Err(message) => self.toast(&message),
         }
+        self.update_info();
     }
 
     pub fn run_in_prefix(self: &Rc<Self>, id: &str, exe: &str) {
@@ -1332,7 +1385,7 @@ impl App {
     pub fn remove_game(self: &Rc<Self>, id: &str) {
         {
             let st = self.state.borrow();
-            if st.running.contains(id) {
+            if st.running.contains(id) || st.launching.contains(id) {
                 let name = st.library.game(id).map_or("The game", |g| g.name.as_str()).to_owned();
                 drop(st);
                 self.toast(&format!("{name} is running. Stop it before removing it."));

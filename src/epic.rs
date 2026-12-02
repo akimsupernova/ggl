@@ -138,6 +138,41 @@ pub fn logout() -> Result<(), String> {
     run(&["-y", "auth", "--delete"]).map(|_| ())
 }
 
+pub fn launch_args(app_name: &str) -> Result<Vec<String>, String> {
+    let online = [
+        "launch",
+        app_name,
+        "--json",
+        "--no-wine",
+        "--skip-version-check",
+    ];
+    match run(&online).and_then(|text| parse_launch_args(&text)) {
+        Ok(args) => Ok(args),
+        Err(online_error) => {
+            let offline = ["launch", app_name, "--json", "--no-wine", "--offline"];
+            run(&offline)
+                .and_then(|text| parse_launch_args(&text))
+                .map_err(|_| online_error)
+        }
+    }
+}
+
+fn parse_launch_args(text: &str) -> Result<Vec<String>, String> {
+    let unexpected = || "Unexpected answer from Legendary.".to_owned();
+    let json = json_slice(text, '{', '}').ok_or_else(unexpected)?;
+    let value: Value = serde_json::from_str(json).map_err(|_| unexpected())?;
+    let mut args = Vec::new();
+    for key in ["game_parameters", "user_parameters", "egl_parameters"] {
+        if let Some(items) = value.get(key).and_then(Value::as_array) {
+            args.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
+    if args.is_empty() {
+        return Err(unexpected());
+    }
+    Ok(args)
+}
+
 pub fn library() -> Result<Vec<EpicGame>, String> {
     let text = run(&["list", "--json"])?;
     parse_library(&text)
@@ -353,6 +388,31 @@ mod tests {
         );
         assert_eq!(parse_account(r#"{"account": "<not logged in>"}"#), Ok(None));
         assert!(parse_account("no json here").is_err());
+    }
+
+    #[test]
+    fn reads_launch_arguments_in_legendary_order() {
+        let json = r#"{
+            "game_parameters": ["-foo"],
+            "game_executable": "Game/Game.exe",
+            "game_directory": "/games/G",
+            "egl_parameters": ["-AUTH_LOGIN=unused", "-AUTH_PASSWORD=tok", "-AUTH_TYPE=exchangecode",
+                               "-epicapp=Kinglet", "-epicenv=Prod", "-EpicPortal"],
+            "launch_command": [],
+            "working_directory": "/games/G/Game",
+            "user_parameters": ["-windowed"],
+            "environment": {},
+            "pre_launch_command": "",
+            "pre_launch_wait": false
+        }"#;
+        let args = parse_launch_args(json).expect("valid json");
+        assert_eq!(args[0], "-foo");
+        assert_eq!(args[1], "-windowed");
+        assert_eq!(args[2], "-AUTH_LOGIN=unused");
+        assert!(args.contains(&"-AUTH_PASSWORD=tok".to_owned()));
+        assert_eq!(args.last().map(String::as_str), Some("-EpicPortal"));
+        assert!(parse_launch_args("[Core] ERROR: not logged in").is_err());
+        assert!(parse_launch_args(r#"{"egl_parameters": []}"#).is_err());
     }
 
     #[test]

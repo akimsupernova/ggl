@@ -14,6 +14,10 @@ pub enum NetEvent {
     EpicLogin(Result<Option<String>, String>),
     EpicLogout(Result<(), String>),
     EpicLibrary(Result<Vec<EpicGame>, String>),
+    EpicLaunchArgs {
+        game_id: String,
+        result: Result<Vec<String>, String>,
+    },
     DownloadStarted {
         app_name: String,
         pid: u32,
@@ -268,6 +272,9 @@ impl App {
                 }
                 self.after_download_change();
                 self.start_next_download();
+            }
+            NetEvent::EpicLaunchArgs { game_id, result } => {
+                self.epic_launch_ready(&game_id, result);
             }
             NetEvent::EpicInstalled { app_name, result } => match result {
                 Ok(Some(installed)) => self.set_epic_exe(&app_name, &installed),

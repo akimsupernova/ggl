@@ -226,11 +226,23 @@ fn windows_runtime(
     Ok((proton.dir.join("proton").to_string_lossy().into_owned(), envs))
 }
 
+fn hide_secrets(argv: &[String]) -> Vec<String> {
+    argv.iter()
+        .map(|arg| {
+            if arg.starts_with("-AUTH_PASSWORD=") {
+                "-AUTH_PASSWORD=<hidden>".to_owned()
+            } else {
+                arg.clone()
+            }
+        })
+        .collect()
+}
+
 fn open_log(path: &Path, argv: &[String]) -> (Stdio, Stdio) {
     let _ = fs::create_dir_all(model::log_dir());
     match File::create(path) {
         Ok(mut file) => {
-            let _ = writeln!(file, "$ {}", shell_words::join(argv));
+            let _ = writeln!(file, "$ {}", shell_words::join(hide_secrets(argv)));
             match file.try_clone() {
                 Ok(copy) => (Stdio::from(file), Stdio::from(copy)),
                 Err(_) => (Stdio::from(file), Stdio::null()),
@@ -245,6 +257,7 @@ pub fn launch(
     protons: &[ProtonInstall],
     default_proton: &str,
     tx: async_channel::Sender<Event>,
+    game_args: Vec<String>,
 ) -> Result<i64, String> {
     let exe = Path::new(&game.exe);
     if !exe.is_absolute() {
@@ -265,6 +278,7 @@ pub fn launch(
             argv.push(proton);
             argv.push("run".into());
             argv.push(game.exe.clone());
+            argv.extend(game_args);
             envs.extend(prefix_envs);
         }
         GameKind::Native => {
