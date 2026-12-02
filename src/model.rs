@@ -239,6 +239,10 @@ impl Library {
         }
     }
 
+    pub fn clear_history(&mut self) {
+        self.sessions.clear();
+    }
+
     pub fn total_playtime(&self) -> u64 {
         self.games.iter().map(|g| g.playtime_secs).sum()
     }
@@ -430,6 +434,18 @@ mod tests {
         assert_eq!(lib.game("a").unwrap().launches, 1);
         assert_eq!(lib.sessions.len(), 1, "short sessions are not listed");
         assert_eq!(lib.total_playtime(), 603);
+    }
+
+    #[test]
+    fn clearing_history_keeps_playtime() {
+        let mut lib = Library::default();
+        lib.upsert(game("a", "Avowed", 0));
+        lib.record_session("a", "Avowed", 200, 600);
+        assert_eq!(lib.sessions.len(), 1);
+        lib.clear_history();
+        assert!(lib.sessions.is_empty());
+        assert_eq!(lib.game("a").unwrap().playtime_secs, 600);
+        assert_eq!(lib.total_playtime(), 600);
     }
 
     #[test]

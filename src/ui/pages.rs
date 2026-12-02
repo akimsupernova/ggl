@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -255,7 +256,7 @@ impl App {
         page.append(&proton_row);
         if names.is_empty() {
             page.append(&text_label(
-                "No Proton found. Install one in Steam or put GE-Proton in ~/.local/share/Steam/compatibilitytools.d.",
+                "No Proton found. Install one through Steam, or put any Proton build in ~/.local/share/Steam/compatibilitytools.d",
                 "muted",
             ));
         }
@@ -298,7 +299,61 @@ impl App {
         art_row.append(&art_label);
         art_row.append(&art_switch);
         page.append(&art_row);
+        self.append_history_clear(page);
         self.append_about(page);
+    }
+
+    fn append_history_clear(self: &Rc<Self>, page: &gtk::Box) {
+        const CONFIRM_SECS: u32 = 3;
+
+        let title = text_label("Game history", "row-title");
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
+        text.append(&title);
+
+        let button = pill_button("Clear history", "glass-pill");
+        button.set_valign(gtk::Align::Center);
+
+        let arm_token = Rc::new(Cell::new(0u32));
+        let armed = Rc::new(Cell::new(false));
+        let app = Rc::clone(self);
+        button.connect_clicked(move |button| {
+            let token = arm_token.get().wrapping_add(1);
+            arm_token.set(token);
+
+            if !armed.replace(true) {
+                button.set_label("Click again to confirm");
+                let weak = button.downgrade();
+                let (arm_token, armed) = (Rc::clone(&arm_token), Rc::clone(&armed));
+                glib::timeout_add_seconds_local_once(CONFIRM_SECS, move || {
+                    if arm_token.get() == token {
+                        armed.set(false);
+                        if let Some(button) = weak.upgrade() {
+                            button.set_label("Clear history");
+                        }
+                    }
+                });
+                return;
+            }
+
+            armed.set(false);
+            button.set_label("Clear history");
+            {
+                let mut st = app.state.borrow_mut();
+                st.library.clear_history();
+                let _ = st.library.save();
+            }
+            app.rebuild_recent();
+            app.rebuild_profile();
+            app.toast("History cleared.");
+        });
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.set_margin_top(6);
+        row.append(&text);
+        row.append(&button);
+        page.append(&row);
     }
 
     pub(super) fn open_link(self: &Rc<Self>, uri: &str) {

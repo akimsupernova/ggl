@@ -3,6 +3,7 @@ mod downloads;
 mod fade;
 mod net;
 mod pages;
+mod smooth;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -183,6 +184,15 @@ fn scrolled_page(content: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
         .vexpand(true)
         .hexpand(true)
         .build()
+}
+
+fn fading_scrolled_page(content: &impl IsA<gtk::Widget>) -> fade::FadeEdges {
+    let scroll = scrolled_page(content);
+    smooth::enable(&scroll);
+    let fade = fade::FadeEdges::vertical();
+    fade.append(&scroll);
+    fade.follow(&scroll.vadjustment());
+    fade
 }
 
 fn page_box() -> gtk::Box {
@@ -396,7 +406,7 @@ impl Widgets {
         let downloads = frosted(&downloads_box);
         let profile_card = frosted(&profile_box);
         let settings = frosted(&settings_box);
-        stack.add_named(&scrolled_page(&recent.0), Some("recent"));
+        stack.add_named(&fading_scrolled_page(&recent.0), Some("recent"));
         stack.add_named(&scrolled_page(&downloads.0), Some("downloads"));
         stack.add_named(&scrolled_page(&profile_card.0), Some("profile"));
         stack.add_named(&scrolled_page(&settings.0), Some("settings"));
