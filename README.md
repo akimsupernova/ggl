@@ -22,8 +22,6 @@ https://github.com/user-attachments/assets/997183c7-e3d0-4b19-8db6-74ad5453714d
 
 ---
 
-# Glassveil Games Launcher
-
 A game launcher for Linux, written in Rust with GTK4.
 It runs Windows games through Proton and native Linux games directly.
 
