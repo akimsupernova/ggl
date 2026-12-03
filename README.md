@@ -27,18 +27,54 @@ It runs Windows games through Proton and native Linux games directly.
 
 ## Features
 
-- Library shelf with cover art and a full-screen background for the selected game
-- Windows games through any installed Proton, native Linux games without Proton
+- Run Windows games through any installed Proton, and native Linux games without Proton
 - One-line box for environment variables and a command prefix, for example
   `WINEDLLOVERRIDES="dinput8=n,b" gamemoderun`
 - Playtime per game, launch counter and a game history
 - Custom profile: display name, title badge and profile picture
-- Search, keyboard control and fullscreen
-- Epic Games: log in from the Profile tab
-- Downloads tab
+- Epic Games support through Legendary: log in from the Profile tab
 - Auto fill for cover and background from Epic and the Steam store
 
-## Install (Arch Linux)
+## Privacy
+
+Glassveil Games Launcher is built to stay out of your way and keep your data yours.
+
+- **No ads.** There is nothing to buy, nothing promoted and no banners inside the launcher.
+- **No telemetry.** No analytics, no usage tracking and no crash reports are collected or sent anywhere.
+- **No auto update.** The launcher never checks for or installs updates on its own.
+  You decide when to upgrade by installing a new release yourself.
+- **All data is stored locally.** Your config, profile, library, playtime, history, artwork and logs
+  live in your home directory (see [Where things live](#where-things-live)). Nothing is uploaded
+  and there is no account or cloud service.
+- **Lightweight.** It uses around 200 MB of RAM on average.
+- **Free and open source.** Released under the [MIT License](LICENSE).
+
+### What does connect to the internet
+
+The launcher only talks to the network when you use a feature that needs it:
+
+- **Epic Games** (optional): login, library sync and downloads are handled by
+  [Legendary](https://github.com/legendary-gl/legendary), which talks to Epic directly.
+  The launcher does not see or store your Epic password.
+- **Artwork lookup** (optional): cover and background images are fetched from the Steam store with
+  `curl`. You can switch this off in Settings.
+
+## Dependencies
+
+Install needed dep:
+```bash
+yay -S --needed steam protonplus xdg-desktop-portal-gtk legendary
+```
+
+If you don't have `yay` install:
+```bash
+sudo pacman -S --needed base-devel git
+git clone https://aur.archlinux.org/yay.git
+cd yay
+makepkg -si
+```
+
+## Install GGL
 
 ### Option 1: Precompiled package
 
@@ -61,10 +97,15 @@ makepkg -f
 sudo pacman -U glassveil-games-launcher-*-x86_64.pkg.tar.zst
 ```
 
+## Play
+1. Install Proton with `protonplus` this just for windows games
+2. Open Glassveil Games Launcher, go to **Settings** and select your proton build
+3. Login to your Epic Games account (optional)
+4. Download the game and play enjoy!
+
 ## Epic Games
 
-Epic support uses [Legendary](https://github.com/legendary-gl/legendary), so install the
-`legendary` package first.
+Epic support uses [Legendary](https://github.com/legendary-gl/legendary), make sure you install `legendary`.
 
 1. Open the Profile tab and press **Open Epic login page**.
 2. Sign in, then copy the **authorization code** value from the page (or the whole page text)
