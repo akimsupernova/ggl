@@ -139,10 +139,10 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     actions.set_margin_top(-6);
     if editing && !base.needs_download() {
-        let delete = pill_button("Remove game", "danger-pill");
+        let delete = pill_button("Uninstall", "danger-pill");
         let armed = Rc::new(Cell::new(false));
         let confirm_label = if base.is_epic() {
-            "Remove (files stay)?"
+            "Press again to uninstall"
         } else if base.kind == GameKind::Windows {
             "Delete game and prefix?"
         } else {
