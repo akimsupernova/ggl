@@ -188,6 +188,7 @@ fn scrolled_page(content: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 fn fading_scrolled_page(content: &impl IsA<gtk::Widget>) -> fade::FadeEdges {
     let scroll = scrolled_page(content);
+    scroll.set_vscrollbar_policy(gtk::PolicyType::External);
     smooth::enable(&scroll);
     let fade = fade::FadeEdges::vertical();
     fade.append(&scroll);
@@ -407,7 +408,7 @@ impl Widgets {
         let profile_card = frosted(&profile_box);
         let settings = frosted(&settings_box);
         stack.add_named(&fading_scrolled_page(&recent.0), Some("recent"));
-        stack.add_named(&scrolled_page(&downloads.0), Some("downloads"));
+        stack.add_named(&fading_scrolled_page(&downloads.0), Some("downloads"));
         stack.add_named(&scrolled_page(&profile_card.0), Some("profile"));
         stack.add_named(&scrolled_page(&settings.0), Some("settings"));
 
