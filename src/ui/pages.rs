@@ -5,7 +5,7 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use super::widgets::{avatar_widget, clear, cover_widget, framed, glass_entry, icon_pill_button, pick_file, pill_button, text_label};
+use super::widgets::{avatar_widget, clear, cover_widget, framed, glass_entry, icon_pill_button, pick_file, pick_folder, pill_button, text_label};
 use super::App;
 use crate::launcher;
 use crate::model;
@@ -38,7 +38,7 @@ impl App {
         let st = self.state.borrow();
         if st.library.sessions.is_empty() {
             page.append(&text_label(
-                "No sessions yet. Launch a game and it will show up here.",
+                "No sessions yet",
                 "muted",
             ));
             return;
@@ -256,7 +256,7 @@ impl App {
         page.append(&proton_row);
         if names.is_empty() {
             page.append(&text_label(
-                "No Proton found. Install one through Steam, or put any Proton build in ~/.local/share/Steam/compatibilitytools.d",
+                "No Proton version was found on your system",
                 "muted",
             ));
         }
@@ -299,8 +299,48 @@ impl App {
         art_row.append(&art_label);
         art_row.append(&art_switch);
         page.append(&art_row);
+        self.append_install_dir(page);
         self.append_history_clear(page);
         self.append_about(page);
+    }
+
+    fn append_install_dir(self: &Rc<Self>, page: &gtk::Box) {
+        let label = text_label("DEFAULT INSTALL FOLDER", "field-label");
+        label.set_margin_top(10);
+        page.append(&label);
+
+        let current = self.state.borrow().config.settings.install_root();
+        let entry = glass_entry("/path/to/Games", &current.to_string_lossy());
+        entry.set_editable(false);
+        let browse = pill_button("Browse", "glass-pill");
+        let reset = pill_button("Reset", "glass-pill");
+
+        {
+            let (app, entry) = (Rc::clone(self), entry.clone());
+            browse.connect_clicked(move |_| {
+                let start = app.state.borrow().config.settings.install_root();
+                let (app, entry) = (Rc::clone(&app), entry.clone());
+                pick_folder(&app.window.clone(), "Default install folder", Some(&start), move |path| {
+                    entry.set_text(&path);
+                    app.state.borrow_mut().config.settings.install_dir = path;
+                    app.save_config();
+                });
+            });
+        }
+        {
+            let (app, entry) = (Rc::clone(self), entry.clone());
+            reset.connect_clicked(move |_| {
+                app.state.borrow_mut().config.settings.install_dir = String::new();
+                app.save_config();
+                entry.set_text(&model::games_root().to_string_lossy());
+            });
+        }
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.append(&entry);
+        row.append(&browse);
+        row.append(&reset);
+        page.append(&row);
     }
 
     fn append_history_clear(self: &Rc<Self>, page: &gtk::Box) {
@@ -363,7 +403,7 @@ impl App {
             gio::Cancellable::NONE,
             move |result| {
                 if result.is_err() {
-                    app.toast("Could not open the link.");
+                    app.toast("Unable to Open Link");
                 }
             },
         );
@@ -381,9 +421,7 @@ impl App {
         ));
 
         let blurb = text_label(
-            "A game launcher for Linux, written in Rust with GTK4. It runs Windows games \
-             through Proton and native Linux games, keeps track of your \
-             playtime, launches and game history.",
+            "A lightweight Linux game launcher built with Rust and GTK4, featuring Proton support, native Linux games, playtime tracking, and session history.",
             "muted",
         );
         blurb.set_wrap(true);

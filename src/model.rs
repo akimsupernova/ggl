@@ -272,6 +272,18 @@ pub struct Settings {
     pub default_proton: String,
     pub fullscreen: bool,
     pub artwork_off: bool,
+    pub install_dir: String,
+}
+
+impl Settings {
+    pub fn install_root(&self) -> PathBuf {
+        let dir = self.install_dir.trim();
+        if dir.is_empty() {
+            games_root()
+        } else {
+            PathBuf::from(dir)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

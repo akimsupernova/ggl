@@ -84,6 +84,10 @@ impl App {
             info.append(&bar);
         }
         info.append(&detail);
+        let location = text_label(&format!("Install folder: {}", dl.base_path.display()), "muted");
+        location.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        location.set_xalign(0.0);
+        info.append(&location);
 
         let actions = gtk::Box::builder()
             .spacing(8)
@@ -106,7 +110,8 @@ impl App {
             DlStatus::Failed(_) => {
                 let retry = pill_button("Retry", "launch-pill");
                 let (app, name, title) = (Rc::clone(self), dl.app_name.clone(), dl.title.clone());
-                retry.connect_clicked(move |_| app.epic_install(&name, &title));
+                let base = dl.base_path.clone();
+                retry.connect_clicked(move |_| app.epic_install_to(&name, &title, base.clone()));
                 actions.append(&retry);
                 actions.append(&dismiss(self, &dl.app_name));
             }

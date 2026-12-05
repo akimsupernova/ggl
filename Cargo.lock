@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "glassveil-games-launcher"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-channel",
  "gtk4",

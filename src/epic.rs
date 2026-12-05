@@ -26,6 +26,7 @@ pub struct EpicGame {
 pub struct InstalledEpic {
     pub app_name: String,
     pub exe: PathBuf,
+    pub install_path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +137,10 @@ pub fn login(input: &str) -> Result<(), String> {
 
 pub fn logout() -> Result<(), String> {
     run(&["-y", "auth", "--delete"]).map(|_| ())
+}
+
+pub fn uninstall(app_name: &str) -> Result<(), String> {
+    run(&["-y", "uninstall", app_name]).map(|_| ())
 }
 
 pub fn launch_args(app_name: &str) -> Result<Vec<String>, String> {
@@ -265,6 +270,7 @@ fn parse_installed(text: &str) -> Result<Vec<InstalledEpic>, String> {
             Some(InstalledEpic {
                 app_name,
                 exe: join_exe(install_path, executable),
+                install_path: PathBuf::from(install_path),
             })
         })
         .collect())
@@ -435,6 +441,7 @@ mod tests {
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].app_name, "Parakeet");
         assert_eq!(games[0].exe, PathBuf::from("/games/HLD/HyperLightDrifter.exe"));
+        assert_eq!(games[0].install_path, PathBuf::from("/games/HLD"));
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -146,6 +148,26 @@ pub fn pick_file(
     dialog.open(Some(parent), gio::Cancellable::NONE, move |result| {
         if let Ok(file) = result {
             if let Some(path) = file.path() {
+                on_pick(path.to_string_lossy().into_owned());
+            }
+        }
+    });
+}
+
+pub fn pick_folder(
+    parent: &impl IsA<gtk::Window>,
+    title: &str,
+    initial: Option<&Path>,
+    on_pick: impl FnOnce(String) + 'static,
+) {
+    let dialog = gtk::FileDialog::builder().title(title).build();
+    dialog.set_accept_label(Some("Select"));
+    if let Some(dir) = initial.filter(|p| p.is_dir()) {
+        dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+    }
+    dialog.select_folder(Some(parent), gio::Cancellable::NONE, move |result| {
+        if let Ok(folder) = result {
+            if let Some(path) = folder.path() {
                 on_pick(path.to_string_lossy().into_owned());
             }
         }

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -71,10 +71,11 @@ pub struct Download {
     pub size_mib: f64,
     pub pid: Option<u32>,
     pub cancel_requested: bool,
+    pub base_path: PathBuf,
 }
 
 impl Download {
-    fn new(app_name: &str, title: &str) -> Self {
+    fn new(app_name: &str, title: &str, base_path: PathBuf) -> Self {
         Self {
             app_name: app_name.to_owned(),
             title: title.to_owned(),
@@ -85,6 +86,7 @@ impl Download {
             size_mib: 0.0,
             pid: None,
             cancel_requested: false,
+            base_path,
         }
     }
 
@@ -131,6 +133,27 @@ pub fn download_detail(dl: &Download) -> String {
         DlStatus::Failed(message) => format!("Failed: {message}"),
         DlStatus::Cancelled => "Cancelled".to_owned(),
     }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let a = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let b = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    a == b
+}
+
+fn release_old_install(app_name: &str, base: &Path) -> Result<(), String> {
+    let list = epic::installed().unwrap_or_default();
+    let Some(old) = list.into_iter().find(|g| g.app_name == app_name) else {
+        return Ok(());
+    };
+    let already_there = old
+        .install_path
+        .parent()
+        .is_some_and(|parent| same_dir(parent, base));
+    if already_there {
+        return Ok(());
+    }
+    epic::uninstall(app_name)
 }
 
 fn path_text(path: PathBuf) -> String {
@@ -400,6 +423,10 @@ impl App {
     }
 
     pub fn epic_install(self: &Rc<Self>, app_name: &str, title: &str) {
+        super::install_dialog::open(self, app_name, title);
+    }
+
+    pub fn epic_install_to(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf) {
         {
             let mut downloads = self.downloads.borrow_mut();
             if downloads.iter().any(|d| d.app_name == app_name && d.is_active()) {
@@ -408,7 +435,7 @@ impl App {
                 return;
             }
             downloads.retain(|d| d.app_name != app_name);
-            downloads.push(Download::new(app_name, title));
+            downloads.push(Download::new(app_name, title, base));
         }
         self.toast(&format!("Downloading {title}..."));
         self.after_download_change();
@@ -453,7 +480,7 @@ impl App {
     }
 
     fn start_next_download(self: &Rc<Self>) {
-        let app_name = {
+        let (app_name, base) = {
             let mut downloads = self.downloads.borrow_mut();
             if downloads.iter().any(|d| d.status == DlStatus::Running) {
                 return;
@@ -462,30 +489,34 @@ impl App {
                 return;
             };
             next.status = DlStatus::Running;
-            next.app_name.clone()
+            (next.app_name.clone(), next.base_path.clone())
         };
         self.after_download_change();
 
         let net = self.net.clone();
         std::thread::spawn(move || {
-            let base = model::games_root();
-            let _ = std::fs::create_dir_all(&base);
-            let result = epic::install(
-                &app_name,
-                &base,
-                |pid| {
-                    let _ = net.send_blocking(NetEvent::DownloadStarted {
-                        app_name: app_name.clone(),
-                        pid,
-                    });
-                },
-                |update| {
-                    let _ = net.send_blocking(NetEvent::DownloadUpdate {
-                        app_name: app_name.clone(),
-                        update,
-                    });
-                },
-            );
+            let prepared = std::fs::create_dir_all(&base)
+                .map_err(|e| format!("Could not use {}: {e}", base.display()))
+                .and_then(|()| release_old_install(&app_name, &base));
+            let result = match prepared {
+                Ok(()) => epic::install(
+                    &app_name,
+                    &base,
+                    |pid| {
+                        let _ = net.send_blocking(NetEvent::DownloadStarted {
+                            app_name: app_name.clone(),
+                            pid,
+                        });
+                    },
+                    |update| {
+                        let _ = net.send_blocking(NetEvent::DownloadUpdate {
+                            app_name: app_name.clone(),
+                            update,
+                        });
+                    },
+                ),
+                Err(message) => Err(message),
+            };
             let _ = net.send_blocking(NetEvent::DownloadFinished { app_name, result });
         });
     }
@@ -687,5 +718,24 @@ impl App {
             self.ensure_epic_status();
         }
         self.autofill_missing_artwork();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_dir_follows_symlinks_and_trailing_slashes() {
+        let root = std::env::temp_dir().join(format!("ggl-same-dir-{}", std::process::id()));
+        let real = root.join("games");
+        let link = root.join("link");
+        std::fs::create_dir_all(&real).expect("create dir");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+        assert!(same_dir(&real, &link));
+        assert!(same_dir(&real, &real.join("")));
+        assert!(!same_dir(&real, &root));
+        assert!(!same_dir(&real, &root.join("missing")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

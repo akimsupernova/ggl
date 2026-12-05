@@ -1,6 +1,7 @@
 mod dialog;
 mod downloads;
 mod fade;
+mod install_dialog;
 mod net;
 mod pages;
 mod smooth;
@@ -1403,12 +1404,13 @@ impl App {
                 return;
             }
         }
-        let (is_epic, needs_download) = {
+        let (is_epic, needs_download, epic_app) = {
             let st = self.state.borrow();
             let game = st.library.game(id);
             (
                 game.is_some_and(Game::is_epic),
                 game.is_some_and(Game::needs_download),
+                game.map(|g| g.epic_app.clone()).unwrap_or_default(),
             )
         };
         if needs_download {
@@ -1432,7 +1434,9 @@ impl App {
         let id = id.to_owned();
         std::thread::spawn(move || {
             launcher::remove_prefix(&id);
-            if !is_epic {
+            if is_epic {
+                let _ = epic::uninstall(&epic_app);
+            } else {
                 artwork::remove(&id);
             }
         });
