@@ -3,7 +3,7 @@ name = "glassveil-games-launcher"
 version = "0.2.4"
 edition = "2021"
 description = "Game launcher for Proton and native Linux games"
-license = "MIT"
+license = "Apache-2.0"
 
 [dependencies]
 gtk4 = { version = "0.11", features = ["v4_12"] }

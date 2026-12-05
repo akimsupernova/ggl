@@ -1,10 +1,10 @@
-# Maintainer: akim
+# Maintainer: Akim
 pkgname=glassveil-games-launcher
 pkgver=0.2.4
 pkgrel=1
 pkgdesc='Glassy console-style launcher for Proton and native Linux games'
 arch=('x86_64')
-license=('MIT')
+license=('Apache-2.0')
 depends=('gtk4' 'glibc' 'gcc-libs' 'curl')
 makedepends=('cargo')
 optdepends=(
@@ -46,4 +46,5 @@ package() {
   install -Dm644 assets/glassveil.png \
     "$pkgdir/usr/share/icons/hicolor/512x512/apps/$pkgname.png"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
 }

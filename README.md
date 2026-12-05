@@ -46,7 +46,7 @@ Glassveil Games Launcher is built to stay out of your way and keep your data you
   live in your home directory (see [Where things live](#where-things-live)). Nothing is uploaded
   and there is no account or cloud service.
 - **Lightweight.** It uses around 200 MB of RAM on average.
-- **Free and open source.** Released under the [MIT License](LICENSE).
+- **Free and open source.** Released under the [Apache License 2.0](LICENSE).
 
 ### What does connect to the internet
 
