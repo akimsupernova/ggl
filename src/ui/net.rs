@@ -3,11 +3,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk4::glib;
+use gtk4::prelude::GtkWindowExt;
 
 use super::App;
 use crate::artwork;
-use crate::epic::{self, EpicGame, InstalledEpic, Update};
+use crate::epic::{self, EpicGame, GameUpdate, InstalledEpic, SaveMode, SaveSync, Update};
 use crate::model::{self, Game, GameKind};
+use crate::notify::{self, Notice};
 
 pub enum NetEvent {
     EpicStatus(Result<Option<String>, String>),
@@ -40,6 +42,23 @@ pub enum NetEvent {
         background: Option<String>,
         complete: bool,
     },
+    EpicUpdates {
+        manual: bool,
+        result: Result<Vec<GameUpdate>, String>,
+    },
+    EpicSaves {
+        game_id: String,
+        title: String,
+        phase: SavePhase,
+        result: Result<SaveSync, String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavePhase {
+    Before,
+    After,
+    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,10 +91,11 @@ pub struct Download {
     pub pid: Option<u32>,
     pub cancel_requested: bool,
     pub base_path: PathBuf,
+    pub update: bool,
 }
 
 impl Download {
-    fn new(app_name: &str, title: &str, base_path: PathBuf) -> Self {
+    fn new(app_name: &str, title: &str, base_path: PathBuf, update: bool) -> Self {
         Self {
             app_name: app_name.to_owned(),
             title: title.to_owned(),
@@ -87,6 +107,7 @@ impl Download {
             pid: None,
             cancel_requested: false,
             base_path,
+            update,
         }
     }
 
@@ -129,6 +150,7 @@ pub fn download_detail(dl: &Download) -> String {
             }
             parts.join(" · ")
         }
+        DlStatus::Done if dl.update => "Updated, ready to play".to_owned(),
         DlStatus::Done => "Installed, ready to play".to_owned(),
         DlStatus::Failed(message) => format!("Failed: {message}"),
         DlStatus::Cancelled => "Cancelled".to_owned(),
@@ -208,6 +230,7 @@ impl App {
                     Ok(()) => {
                         *self.epic_state.borrow_mut() = EpicState::LoggedOut;
                         self.epic_library.borrow_mut().clear();
+                        self.epic_updates.borrow_mut().clear();
                         self.forget_uninstalled_epic();
                         self.toast("Signed out of Epic Games.");
                     }
@@ -265,7 +288,9 @@ impl App {
             }
             NetEvent::DownloadFinished { app_name, result } => {
                 let mut finished = false;
+                let mut updated = false;
                 let mut failure = None;
+                let mut notice = None;
                 {
                     let mut downloads = self.downloads.borrow_mut();
                     if let Some(dl) = downloads.iter_mut().find(|d| d.app_name == app_name) {
@@ -278,10 +303,14 @@ impl App {
                                     dl.percent = 100.0;
                                     dl.status = DlStatus::Done;
                                     finished = true;
+                                    updated = dl.update;
+                                    notice = Some(notify::download_done(&dl.title, dl.update));
                                 }
                                 Err(message) => {
                                     dl.status = DlStatus::Failed(message.clone());
                                     failure = Some(format!("{}: {message}", dl.title));
+                                    notice =
+                                        Some(notify::download_failed(&dl.title, dl.update, message));
                                 }
                             }
                         }
@@ -290,10 +319,17 @@ impl App {
                 if finished {
                     self.link_epic_install(&app_name);
                 }
+                if updated {
+                    self.epic_updates.borrow_mut().remove(&app_name);
+                }
                 if let Some(message) = failure {
                     self.toast(&message);
                 }
+                if let Some(notice) = notice {
+                    self.notify(&format!("download-{app_name}"), &notice);
+                }
                 self.after_download_change();
+                self.update_info();
                 self.start_next_download();
             }
             NetEvent::EpicLaunchArgs { game_id, result } => {
@@ -310,6 +346,19 @@ impl App {
                 background,
                 complete,
             } => self.apply_artwork(&id, cover, background, complete),
+            NetEvent::EpicUpdates { manual, result } => self.apply_epic_updates(manual, result),
+            NetEvent::EpicSaves {
+                game_id,
+                title,
+                phase,
+                result,
+            } => self.apply_save_sync(&game_id, &title, phase, result),
+        }
+    }
+
+    pub fn notify(&self, id: &str, notice: &Notice) {
+        if let Some(app) = self.window.application() {
+            notify::send(&app, id, notice);
         }
     }
 
@@ -420,6 +469,7 @@ impl App {
             self.toast(&format!("{} Epic games added to your library.", added.len()));
         }
         self.autofill_missing_artwork();
+        self.check_epic_updates(false);
     }
 
     pub fn epic_install(self: &Rc<Self>, app_name: &str, title: &str) {
@@ -427,6 +477,10 @@ impl App {
     }
 
     pub fn epic_install_to(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf) {
+        self.queue_download(app_name, title, base, false);
+    }
+
+    pub fn queue_download(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf, update: bool) {
         {
             let mut downloads = self.downloads.borrow_mut();
             if downloads.iter().any(|d| d.app_name == app_name && d.is_active()) {
@@ -435,11 +489,234 @@ impl App {
                 return;
             }
             downloads.retain(|d| d.app_name != app_name);
-            downloads.push(Download::new(app_name, title, base));
+            downloads.push(Download::new(app_name, title, base, update));
         }
-        self.toast(&format!("Downloading {title}..."));
+        let verb = if update { "Updating" } else { "Downloading" };
+        self.toast(&format!("{verb} {title}..."));
         self.after_download_change();
         self.start_next_download();
+    }
+
+    pub fn epic_update(self: &Rc<Self>, app_name: &str) {
+        let Some(update) = self.epic_updates.borrow().get(app_name).cloned() else {
+            return;
+        };
+        let (id, title) = {
+            let st = self.state.borrow();
+            match st.library.games.iter().find(|g| g.epic_app == app_name) {
+                Some(game) => (game.id.clone(), game.name.clone()),
+                None => (String::new(), app_name.to_owned()),
+            }
+        };
+        if self.state.borrow().running.contains(&id) {
+            self.toast(&format!("Close {title} before updating it."));
+            return;
+        }
+        let base = match update.install_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => self.state.borrow().config.settings.install_root(),
+        };
+        self.queue_download(app_name, &title, base, true);
+    }
+
+    pub fn update_selected(self: &Rc<Self>) {
+        let app_name = self.selected_game().map(|g| g.epic_app).unwrap_or_default();
+        if !app_name.is_empty() {
+            self.epic_update(&app_name);
+        }
+    }
+
+    pub fn pending_updates(&self) -> Vec<(String, GameUpdate)> {
+        let st = self.state.borrow();
+        let mut list: Vec<(String, GameUpdate)> = self
+            .epic_updates
+            .borrow()
+            .values()
+            .filter(|u| !self.download_active(&u.app_name))
+            .map(|u| {
+                let title = st
+                    .library
+                    .games
+                    .iter()
+                    .find(|g| g.epic_app == u.app_name)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| u.app_name.clone());
+                (title, u.clone())
+            })
+            .collect();
+        list.sort_by_key(|(title, _)| title.to_lowercase());
+        list
+    }
+
+    pub fn check_epic_updates(self: &Rc<Self>, manual: bool) {
+        if !matches!(*self.epic_state.borrow(), EpicState::LoggedIn(_)) {
+            return;
+        }
+        if !self.epic_working().is_empty() {
+            if manual {
+                self.toast("Epic Games is busy. Try again in a moment.");
+            }
+            return;
+        }
+        let has_installed = self
+            .state
+            .borrow()
+            .library
+            .games
+            .iter()
+            .any(|g| g.is_epic() && !g.needs_download());
+        if !has_installed {
+            if manual {
+                self.toast("No Epic games are installed.");
+            }
+            return;
+        }
+        if self.downloads.borrow().iter().any(|d| d.status == DlStatus::Running) {
+            if manual {
+                self.toast("Wait for the current download to finish first.");
+            }
+            return;
+        }
+        self.set_epic_work("Checking for game updates...");
+        let net = self.net.clone();
+        std::thread::spawn(move || {
+            let _ = net.send_blocking(NetEvent::EpicUpdates {
+                manual,
+                result: epic::check_updates(),
+            });
+        });
+    }
+
+    fn apply_epic_updates(self: &Rc<Self>, manual: bool, result: Result<Vec<GameUpdate>, String>) {
+        match result {
+            Ok(list) => {
+                let count = list.len();
+                *self.epic_updates.borrow_mut() =
+                    list.into_iter().map(|u| (u.app_name.clone(), u)).collect();
+                self.set_epic_work("");
+                self.refresh_shelf();
+                self.update_info();
+                if count == 1 {
+                    self.toast("1 game update is available.");
+                } else if count > 1 {
+                    self.toast(&format!("{count} game updates are available."));
+                } else if manual {
+                    self.toast("All your Epic games are up to date.");
+                }
+            }
+            Err(message) => {
+                self.set_epic_work("");
+                if manual {
+                    self.toast(&message);
+                }
+            }
+        }
+    }
+
+    fn save_sync_target(&self, id: &str) -> Option<(String, String, PathBuf)> {
+        let st = self.state.borrow();
+        let game = st.library.game(id)?;
+        if !game.is_epic() || game.needs_download() || game.kind != GameKind::Windows {
+            return None;
+        }
+        let prefix = model::prefix_path(&game.id)?;
+        Some((game.epic_app.clone(), game.name.clone(), prefix))
+    }
+
+    pub fn cloud_prefix_for_play(&self, id: &str) -> Option<PathBuf> {
+        if !self.state.borrow().config.settings.epic_cloud_saves {
+            return None;
+        }
+        self.save_sync_target(id).map(|(_, _, prefix)| prefix)
+    }
+
+    pub fn sync_selected_saves(self: &Rc<Self>) {
+        let id = self.state.borrow().selected.clone();
+        if let Some(id) = id {
+            self.sync_saves_now(&id);
+        }
+    }
+
+    pub fn sync_saves_now(self: &Rc<Self>, id: &str) {
+        let Some((app_name, title, prefix)) = self.save_sync_target(id) else {
+            return;
+        };
+        if self.state.borrow().running.contains(id) {
+            self.toast(&format!("Close {title} before syncing its saves."));
+            return;
+        }
+        if !self.saves_busy.borrow_mut().insert(id.to_owned()) {
+            return;
+        }
+        self.update_info();
+        let net = self.net.clone();
+        let game_id = id.to_owned();
+        std::thread::spawn(move || {
+            let result = epic::sync_saves(&app_name, &prefix, SaveMode::Both);
+            let _ = net.send_blocking(NetEvent::EpicSaves {
+                game_id,
+                title,
+                phase: SavePhase::Manual,
+                result,
+            });
+        });
+    }
+
+    pub fn sync_saves_after_exit(self: &Rc<Self>, id: &str) {
+        if !self.state.borrow().config.settings.epic_cloud_saves {
+            return;
+        }
+        let Some((app_name, title, prefix)) = self.save_sync_target(id) else {
+            return;
+        };
+        let net = self.net.clone();
+        let game_id = id.to_owned();
+        std::thread::spawn(move || {
+            let result = epic::sync_saves(&app_name, &prefix, SaveMode::UploadOnly);
+            let _ = net.send_blocking(NetEvent::EpicSaves {
+                game_id,
+                title,
+                phase: SavePhase::After,
+                result,
+            });
+        });
+    }
+
+    fn apply_save_sync(
+        self: &Rc<Self>,
+        id: &str,
+        title: &str,
+        phase: SavePhase,
+        result: Result<SaveSync, String>,
+    ) {
+        let manual = phase == SavePhase::Manual;
+        if manual {
+            self.saves_busy.borrow_mut().remove(id);
+            self.update_info();
+        }
+        match result {
+            Ok(SaveSync::Downloaded) => {
+                self.toast(&format!("Downloaded saves for {title} from the cloud"));
+            }
+            Ok(SaveSync::Uploaded) => self.toast(&format!("Uploaded saves for {title} to the cloud")),
+            Ok(SaveSync::UpToDate) if manual => {
+                self.toast(&format!("{title}'s saves are already up to date"));
+            }
+            Ok(SaveSync::NoSaves) if manual => {
+                self.toast(&format!("No saves found for {title}, locally or in the cloud"));
+            }
+            Ok(SaveSync::NeedsPrefix) if manual => {
+                self.toast(&format!("Launch {title} at least once before syncing saves"));
+            }
+            Ok(SaveSync::Unsupported) if manual => {
+                self.toast(&format!("Cloud saves aren't supported for {title}"));
+            }
+            Ok(_) => {}
+            Err(message) => {
+                self.toast(&format!("Couldn't sync saves for {title}: {message}"));
+                self.notify(&format!("saves-{id}"), &notify::save_failed(title, &message));
+            }
+        }
     }
 
     pub fn cancel_download(self: &Rc<Self>, app_name: &str) {
@@ -480,7 +757,7 @@ impl App {
     }
 
     fn start_next_download(self: &Rc<Self>) {
-        let (app_name, base) = {
+        let (app_name, base, update) = {
             let mut downloads = self.downloads.borrow_mut();
             if downloads.iter().any(|d| d.status == DlStatus::Running) {
                 return;
@@ -489,7 +766,7 @@ impl App {
                 return;
             };
             next.status = DlStatus::Running;
-            (next.app_name.clone(), next.base_path.clone())
+            (next.app_name.clone(), next.base_path.clone(), next.update)
         };
         self.after_download_change();
 
@@ -497,11 +774,18 @@ impl App {
         std::thread::spawn(move || {
             let prepared = std::fs::create_dir_all(&base)
                 .map_err(|e| format!("Could not use {}: {e}", base.display()))
-                .and_then(|()| release_old_install(&app_name, &base));
+                .and_then(|()| {
+                    if update {
+                        Ok(())
+                    } else {
+                        release_old_install(&app_name, &base)
+                    }
+                });
             let result = match prepared {
                 Ok(()) => epic::install(
                     &app_name,
                     &base,
+                    update,
                     |pid| {
                         let _ = net.send_blocking(NetEvent::DownloadStarted {
                             app_name: app_name.clone(),
@@ -565,7 +849,7 @@ impl App {
             name
         };
         if !std::path::Path::new(&exe).is_file() {
-            self.toast(&format!("{title} is installed, but its executable was not found."));
+            self.toast(&format!("{title} is installed, but the executable was not found."));
         } else {
             self.toast(&format!("{title} is ready to play."));
         }

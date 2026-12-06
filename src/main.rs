@@ -2,6 +2,7 @@ mod artwork;
 mod epic;
 mod launcher;
 mod model;
+mod notify;
 mod tray;
 mod ui;
 

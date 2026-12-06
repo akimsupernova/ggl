@@ -6,7 +6,7 @@ use gtk::prelude::*;
 use super::net::{download_detail, DlStatus, Download, EpicState};
 use super::widgets::{clear, glass_entry, pill_button, text_label};
 use super::App;
-use crate::epic;
+use crate::epic::{self, GameUpdate};
 
 fn wrapped(text: &str) -> gtk::Label {
     let label = text_label(text, "muted");
@@ -46,8 +46,25 @@ impl App {
             page.append(&wrapped(&working));
         }
 
+        if logged_in {
+            let check = pill_button("Check for updates", "glass-pill");
+            check.set_halign(gtk::Align::Start);
+            check.set_sensitive(working.is_empty());
+            let app = Rc::clone(self);
+            check.connect_clicked(move |_| app.check_epic_updates(true));
+            page.append(&check);
+        }
+
+        let updates = self.pending_updates();
+        if logged_in && !updates.is_empty() {
+            page.append(&text_label("UPDATES AVAILABLE", "field-label"));
+            for (title, update) in &updates {
+                page.append(&self.update_row(title, update));
+            }
+        }
+
         if downloads.is_empty() {
-            if logged_in && working.is_empty() {
+            if logged_in && working.is_empty() && updates.is_empty() {
                 page.append(&wrapped(
                     "There are no downloads in the queue",
                 ));
@@ -59,6 +76,42 @@ impl App {
         for dl in &downloads {
             page.append(&self.download_row(dl));
         }
+    }
+
+    fn update_row(self: &Rc<Self>, title: &str, update: &GameUpdate) -> gtk::Box {
+        let title_label = text_label(title, "row-title");
+        title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title_label.set_xalign(0.0);
+        let versions = format!("{} → {}", update.installed, update.available);
+        let detail = text_label(&versions, "muted");
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        detail.set_xalign(0.0);
+
+        let info = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        info.append(&title_label);
+        info.append(&detail);
+
+        let button = pill_button("Update", "launch-pill");
+        let (app, app_name) = (Rc::clone(self), update.app_name.clone());
+        button.connect_clicked(move |_| app.epic_update(&app_name));
+        let actions = gtk::Box::builder()
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+        actions.append(&button);
+
+        let row = gtk::Box::builder()
+            .spacing(14)
+            .css_classes(["history-row"])
+            .build();
+        row.append(&info);
+        row.append(&actions);
+        row
     }
 
     fn download_row(self: &Rc<Self>, dl: &Download) -> gtk::Box {
@@ -110,8 +163,8 @@ impl App {
             DlStatus::Failed(_) => {
                 let retry = pill_button("Retry", "launch-pill");
                 let (app, name, title) = (Rc::clone(self), dl.app_name.clone(), dl.title.clone());
-                let base = dl.base_path.clone();
-                retry.connect_clicked(move |_| app.epic_install_to(&name, &title, base.clone()));
+                let (base, update) = (dl.base_path.clone(), dl.update);
+                retry.connect_clicked(move |_| app.queue_download(&name, &title, base.clone(), update));
                 actions.append(&retry);
                 actions.append(&dismiss(self, &dl.app_name));
             }
@@ -167,12 +220,17 @@ impl App {
                 refresh.set_sensitive(idle);
                 let app = Rc::clone(self);
                 refresh.connect_clicked(move |_| app.epic_sync());
+                let check = pill_button("Check for updates", "glass-pill");
+                check.set_sensitive(idle);
+                let app = Rc::clone(self);
+                check.connect_clicked(move |_| app.check_epic_updates(true));
                 let logout = pill_button("Log out", "glass-pill");
                 logout.set_sensitive(idle);
                 let app = Rc::clone(self);
                 logout.connect_clicked(move |_| app.epic_logout());
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 row.append(&refresh);
+                row.append(&check);
                 row.append(&logout);
                 card.append(&row);
             }

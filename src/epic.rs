@@ -30,6 +30,31 @@ pub struct InstalledEpic {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct GameUpdate {
+    pub app_name: String,
+    pub installed: String,
+    pub available: String,
+    pub install_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    Both,
+    DownloadOnly,
+    UploadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveSync {
+    Downloaded,
+    Uploaded,
+    UpToDate,
+    NoSaves,
+    NeedsPrefix,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Progress { percent: f64, eta: String },
     Speed(String),
@@ -75,6 +100,25 @@ fn run(args: &[&str]) -> Result<String, String> {
         .map_err(spawn_error)?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(failure_message(&output.stderr))
+    }
+}
+
+fn run_both(args: &[&str], envs: &[(&str, &str)]) -> Result<(String, String), String> {
+    let output = Command::new("legendary")
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(spawn_error)?;
+    if output.status.success() {
+        Ok((
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    } else if String::from_utf8_lossy(&output.stderr).contains("No saved credentials") {
+        Err("You are not logged in to Epic Games.".to_owned())
     } else {
         Err(failure_message(&output.stderr))
     }
@@ -280,6 +324,118 @@ fn join_exe(install_path: &str, executable: &str) -> PathBuf {
     Path::new(install_path).join(executable.trim_start_matches('/'))
 }
 
+pub fn check_updates() -> Result<Vec<GameUpdate>, String> {
+    let (stdout, stderr) = run_both(&["list-installed", "--check-updates", "--tsv"], &[])?;
+    if stderr.contains("Login failed") {
+        return Err("Could not check for updates because the Epic login failed. Log in again.".to_owned());
+    }
+    Ok(parse_updates(&stdout))
+}
+
+fn parse_tsv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted => {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                }
+            }
+            '"' if field.is_empty() => quoted = true,
+            '\t' if !quoted => row.push(std::mem::take(&mut field)),
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            '\r' if !quoted => {}
+            _ => field.push(c),
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+fn parse_updates(text: &str) -> Vec<GameUpdate> {
+    let mut rows = parse_tsv(text).into_iter();
+    let Some(header) = rows.next() else {
+        return Vec::new();
+    };
+    let column = |name: &str| header.iter().position(|c| c == name);
+    let (Some(app_col), Some(installed_col), Some(available_col)) = (
+        column("App name"),
+        column("Installed version"),
+        column("Available version"),
+    ) else {
+        return Vec::new();
+    };
+    let path_col = column("Install path");
+    rows.filter_map(|row| {
+        let app_name = row.get(app_col)?.trim().to_owned();
+        let installed = row.get(installed_col)?.trim().to_owned();
+        let available = row.get(available_col)?.trim().to_owned();
+        if app_name.is_empty() || available.is_empty() || available == installed {
+            return None;
+        }
+        let install_path = path_col
+            .and_then(|i| row.get(i))
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Some(GameUpdate {
+            app_name,
+            installed,
+            available,
+            install_path,
+        })
+    })
+    .collect()
+}
+
+fn sync_args(app_name: &str, mode: SaveMode) -> Vec<&str> {
+    let mut args = vec!["-y", "sync-saves", app_name, "--accept-path"];
+    match mode {
+        SaveMode::Both => {}
+        SaveMode::DownloadOnly => args.push("--skip-upload"),
+        SaveMode::UploadOnly => args.push("--skip-download"),
+    }
+    args
+}
+
+fn parse_save_output(log: &str) -> SaveSync {
+    if log.contains("Downloading remote savegame") {
+        SaveSync::Downloaded
+    } else if log.contains("Uploading local savegame") {
+        SaveSync::Uploaded
+    } else if log.contains("is up to date") {
+        SaveSync::UpToDate
+    } else if log.contains("No cloud or local savegame found") {
+        SaveSync::NoSaves
+    } else if log.contains("unprocessed variables") || log.contains("has not been set") {
+        SaveSync::NeedsPrefix
+    } else {
+        SaveSync::Unsupported
+    }
+}
+
+pub fn sync_saves(app_name: &str, prefix: &Path, mode: SaveMode) -> Result<SaveSync, String> {
+    if !prefix.join("pfx").is_dir() {
+        return Ok(SaveSync::NeedsPrefix);
+    }
+    let prefix_text = prefix.to_string_lossy().into_owned();
+    let envs = [("STEAM_COMPAT_DATA_PATH", prefix_text.as_str())];
+    let (_, log) = run_both(&sync_args(app_name, mode), &envs)?;
+    Ok(parse_save_output(&log))
+}
+
 pub fn parse_line(line: &str) -> Option<Update> {
     if let Some((_, rest)) = line.split_once("= Progress:") {
         let percent: f64 = rest.trim_start().split('%').next()?.trim().parse().ok()?;
@@ -310,12 +466,18 @@ pub fn parse_line(line: &str) -> Option<Update> {
 pub fn install(
     app_name: &str,
     base_path: &Path,
+    update: bool,
     on_start: impl FnOnce(u32),
     mut on_update: impl FnMut(Update),
 ) -> Result<(), String> {
-    let mut child = Command::new("legendary")
-        .args(["install", app_name, "--platform", "Windows", "--base-path"])
-        .arg(base_path)
+    let mut command = Command::new("legendary");
+    command.args(["install", app_name, "--platform", "Windows"]);
+    if update {
+        command.arg("--update-only");
+    } else {
+        command.arg("--base-path").arg(base_path);
+    }
+    let mut child = command
         .args(["--skip-dlcs", "--skip-sdl", "-y"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -384,6 +546,77 @@ mod tests {
         );
         assert_eq!(parse_line("[DLManager] INFO:  + Disk\t- 0.00 MiB/s (write) / 0.00 MiB/s (read)"), None);
         assert_eq!(parse_line("[Core] INFO: Parsing game manifest..."), None);
+    }
+
+    #[test]
+    fn finds_games_with_an_update() {
+        let tsv = "App name\tApp title\tInstalled version\tAvailable version\tUpdate available\tInstall size\tInstall path\tPlatform\n\
+                   Parakeet\tHyper Light Drifter\t1.0\t1.1\tTrue\t100\t/games/HLD\tWindows\n\
+                   Kinglet\t\"Say \"\"Hi\"\"\"\t2.0\t2.0\tFalse\t200\t/games/Kinglet\tWindows\n";
+        let updates = parse_updates(tsv);
+        assert_eq!(
+            updates,
+            vec![GameUpdate {
+                app_name: "Parakeet".into(),
+                installed: "1.0".into(),
+                available: "1.1".into(),
+                install_path: PathBuf::from("/games/HLD"),
+            }]
+        );
+        assert!(parse_updates("").is_empty());
+        assert!(parse_updates("nothing useful here\n").is_empty());
+    }
+
+    #[test]
+    fn tsv_keeps_quoted_tabs_and_quotes() {
+        let rows = parse_tsv("a\t\"b\tc\"\t\"d\"\"e\"\nx\ty\n");
+        assert_eq!(rows[0], ["a", "b\tc", "d\"e"]);
+        assert_eq!(rows[1], ["x", "y"]);
+    }
+
+    #[test]
+    fn builds_the_save_sync_arguments() {
+        assert_eq!(
+            sync_args("Kinglet", SaveMode::Both),
+            ["-y", "sync-saves", "Kinglet", "--accept-path"]
+        );
+        assert_eq!(
+            sync_args("Kinglet", SaveMode::DownloadOnly).last(),
+            Some(&"--skip-upload")
+        );
+        assert_eq!(
+            sync_args("Kinglet", SaveMode::UploadOnly).last(),
+            Some(&"--skip-download")
+        );
+    }
+
+    #[test]
+    fn reads_the_save_sync_result() {
+        let log = |line: &str| format!("[cli] INFO: Got 1 remote save game(s)\n[cli] INFO: {line}\n");
+        assert_eq!(parse_save_output(&log("Downloading remote savegame...")), SaveSync::Downloaded);
+        assert_eq!(parse_save_output(&log("Uploading local savegame...")), SaveSync::Uploaded);
+        assert_eq!(
+            parse_save_output(&log("Save game for \"X\" is up to date, skipping...")),
+            SaveSync::UpToDate
+        );
+        assert_eq!(parse_save_output(&log("No cloud or local savegame found.")), SaveSync::NoSaves);
+        assert_eq!(
+            parse_save_output(&log("Path contains unprocessed variables, please enter the correct path manually.")),
+            SaveSync::NeedsPrefix
+        );
+        assert_eq!(
+            parse_save_output("[cli] INFO: Got 0 remote save game(s)\n"),
+            SaveSync::Unsupported
+        );
+    }
+
+    #[test]
+    fn sync_without_a_prefix_does_not_call_legendary() {
+        let missing = std::env::temp_dir().join(format!("ggl-no-prefix-{}", std::process::id()));
+        assert_eq!(
+            sync_saves("Kinglet", &missing, SaveMode::Both),
+            Ok(SaveSync::NeedsPrefix)
+        );
     }
 
     #[test]

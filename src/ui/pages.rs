@@ -299,6 +299,24 @@ impl App {
         art_row.append(&art_label);
         art_row.append(&art_switch);
         page.append(&art_row);
+
+        let saves_switch = gtk::Switch::builder()
+            .active(self.state.borrow().config.settings.epic_cloud_saves)
+            .valign(gtk::Align::Center)
+            .css_classes(["glass-switch"])
+            .build();
+        let app = Rc::clone(self);
+        saves_switch.connect_active_notify(move |s| {
+            app.state.borrow_mut().config.settings.epic_cloud_saves = s.is_active();
+            app.save_config();
+        });
+        let saves_label = text_label("Sync Epic cloud saves when playing", "row-title");
+        saves_label.set_hexpand(true);
+        let saves_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        saves_row.set_margin_top(6);
+        saves_row.append(&saves_label);
+        saves_row.append(&saves_switch);
+        page.append(&saves_row);
         self.append_install_dir(page);
         self.append_history_clear(page);
         self.append_about(page);

@@ -20,8 +20,9 @@ use crate::artwork;
 use crate::epic;
 use crate::launcher::{self, Event, ProtonInstall};
 use crate::model::{self, Config, Game, GameKind, Library};
+use crate::notify;
 use crate::tray::{self, TrayEvent, TrayHandle};
-use net::{Download, EpicState, NetEvent};
+use net::{Download, EpicState, NetEvent, SavePhase};
 use widgets::{avatar_widget, clear, cover_widget, framed, pill_button, text_label};
 
 pub const APP_ID: &str = "dev.glassveil.GamesLauncher";
@@ -137,7 +138,9 @@ struct Widgets {
     stat_last: gtk::Label,
     stat_launches: gtk::Label,
     play_btn: gtk::Button,
+    update_btn: gtk::Button,
     edit_btn: gtk::Button,
+    sync_btn: gtk::Button,
     add_btn: gtk::Button,
     search: gtk::SearchEntry,
     recent_box: gtk::Box,
@@ -158,6 +161,9 @@ pub struct App {
     epic_state: RefCell<EpicState>,
     epic_work: RefCell<String>,
     epic_library: RefCell<Vec<epic::EpicGame>>,
+    epic_updates: RefCell<HashMap<String, epic::GameUpdate>>,
+    saves_busy: RefCell<HashSet<String>>,
+    stopped: RefCell<HashSet<String>>,
     downloads: RefCell<Vec<Download>>,
     dl_widgets: RefCell<HashMap<String, (gtk::ProgressBar, gtk::Label)>>,
     art_inflight: RefCell<HashSet<String>>,
@@ -358,11 +364,17 @@ impl Widgets {
         stats_row.append(&launch_block);
 
         let play_btn = pill_button("PLAY", "launch-pill");
+        let update_btn = pill_button("↑ UPDATE", "launch-pill");
+        update_btn.set_visible(false);
         let edit_btn = pill_button("Edit", "glass-pill");
+        let sync_btn = pill_button("Sync saves", "glass-pill");
+        sync_btn.set_visible(false);
         let add_btn = pill_button("+ Add game", "glass-pill");
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         buttons.append(&play_btn);
+        buttons.append(&update_btn);
         buttons.append(&edit_btn);
+        buttons.append(&sync_btn);
         buttons.append(&add_btn);
 
         let info_left = gtk::Box::builder()
@@ -474,7 +486,9 @@ impl Widgets {
             stat_last,
             stat_launches,
             play_btn,
+            update_btn,
             edit_btn,
+            sync_btn,
             add_btn,
             search,
             recent_box,
@@ -528,6 +542,9 @@ pub fn build(gtk_app: &gtk::Application) {
         epic_state: RefCell::new(EpicState::Unknown),
         epic_work: RefCell::new(String::new()),
         epic_library: RefCell::new(Vec::new()),
+        epic_updates: RefCell::new(HashMap::new()),
+        saves_busy: RefCell::new(HashSet::new()),
+        stopped: RefCell::new(HashSet::new()),
         downloads: RefCell::new(Vec::new()),
         dl_widgets: RefCell::new(HashMap::new()),
         art_inflight: RefCell::new(HashSet::new()),
@@ -593,6 +610,12 @@ impl App {
             let id = app.state.borrow().selected.clone();
             dialog::open(&app, id.as_deref());
         });
+
+        let app = Rc::clone(self);
+        self.w.update_btn.connect_clicked(move |_| app.update_selected());
+
+        let app = Rc::clone(self);
+        self.w.sync_btn.connect_clicked(move |_| app.sync_selected_saves());
 
         let app = Rc::clone(self);
         self.w.add_btn.connect_clicked(move |_| dialog::open(&app, None));
@@ -834,6 +857,20 @@ impl App {
                 .build();
             tile.add_overlay(&badge);
         }
+        let has_update = game.is_epic()
+            && !game.needs_download()
+            && !self.state.borrow().running.contains(&game.id)
+            && self.epic_updates.borrow().contains_key(&game.epic_app);
+        if has_update {
+            let text = if self.download_active(&game.epic_app) { "↑ UPDATING" } else { "↑ UPDATE" };
+            let badge = gtk::Label::builder()
+                .label(text)
+                .halign(gtk::Align::Start)
+                .valign(gtk::Align::Start)
+                .css_classes(["tile-badge", "tile-badge-get"])
+                .build();
+            tile.add_overlay(&badge);
+        }
 
         let select_click = gtk::GestureClick::new();
         select_click.set_button(1);
@@ -1047,6 +1084,8 @@ impl App {
         w.stats_row.set_visible(has_game);
         w.play_btn.set_visible(has_game);
         w.edit_btn.set_visible(has_game);
+        w.update_btn.set_visible(false);
+        w.sync_btn.set_visible(false);
 
         let Some(game) = game else {
             w.title.set_text("Your library is empty");
@@ -1085,8 +1124,34 @@ impl App {
         } else {
             "PLAY".to_owned()
         };
+        let installed_epic = game.is_epic() && !game.needs_download();
+        let update_dl = if installed_epic {
+            self.download_for(&game.epic_app)
+        } else {
+            None
+        };
+        let update_pending =
+            installed_epic && self.epic_updates.borrow().contains_key(&game.epic_app);
+        if update_pending || update_dl.is_some() {
+            w.update_btn.set_visible(true);
+            w.update_btn.set_label(&match &update_dl {
+                Some(dl) if dl.percent > 0.0 => format!("UPDATING {:.0}%", dl.percent),
+                Some(_) => "QUEUED".to_owned(),
+                None => "↑ UPDATE".to_owned(),
+            });
+            w.update_btn
+                .set_sensitive(update_dl.is_none() && !running && !launching);
+        }
+        if installed_epic && game.kind == GameKind::Windows {
+            let busy = self.saves_busy.borrow().contains(&game.id);
+            w.sync_btn.set_visible(true);
+            w.sync_btn
+                .set_label(if busy { "Syncing..." } else { "Sync saves" });
+            w.sync_btn.set_sensitive(!busy && !running && !launching);
+        }
         w.play_btn.set_label(&label);
-        w.play_btn.set_sensitive(download.is_none() && !launching);
+        w.play_btn
+            .set_sensitive(download.is_none() && update_dl.is_none() && !launching);
         for class in ["launch-pill", "stop-pill", "loading-pill"] {
             w.play_btn.remove_css_class(class);
         }
@@ -1201,10 +1266,21 @@ impl App {
         if game.is_epic() {
             self.state.borrow_mut().launching.insert(id.to_owned());
             self.update_info();
+            let cloud = self.cloud_prefix_for_play(id);
             let net = self.net.clone();
             let game_id = id.to_owned();
             let app_name = game.epic_app.clone();
+            let title = game.name.clone();
             std::thread::spawn(move || {
+                if let Some(prefix) = cloud {
+                    let result = epic::sync_saves(&app_name, &prefix, epic::SaveMode::DownloadOnly);
+                    let _ = net.send_blocking(NetEvent::EpicSaves {
+                        game_id: game_id.clone(),
+                        title,
+                        phase: SavePhase::Before,
+                        result,
+                    });
+                }
                 let result = epic::launch_args(&app_name);
                 let _ = net.send_blocking(NetEvent::EpicLaunchArgs { game_id, result });
             });
@@ -1218,8 +1294,10 @@ impl App {
         let game = self.state.borrow().library.game(id).cloned();
         match (game, result) {
             (Some(game), Ok(args)) => self.start_game(&game, args),
-            (_, Err(message)) => {
+            (game, Err(message)) => {
                 self.toast(&message);
+                let name = game.map_or_else(|| "Game".to_owned(), |g| g.name);
+                self.notify(&format!("launch-{id}"), &notify::launch_failed(&name, &message));
                 self.update_info();
             }
             (None, Ok(_)) => self.update_info(),
@@ -1243,10 +1321,17 @@ impl App {
                     st.library.record_launch(&game.id, started);
                     let _ = st.library.save();
                 }
+                self.stopped.borrow_mut().remove(&game.id);
                 self.toast(&format!("Launching {}…", game.name));
                 self.refresh_shelf();
             }
-            Err(message) => self.toast(&message),
+            Err(message) => {
+                self.toast(&message);
+                self.notify(
+                    &format!("launch-{}", game.id),
+                    &notify::launch_failed(&game.name, &message),
+                );
+            }
         }
         self.update_info();
     }
@@ -1289,6 +1374,12 @@ impl App {
             st.library.set_session_start(&game_id, 0);
             let _ = st.library.save();
         }
+        let stopped = self.stopped.borrow_mut().remove(&game_id);
+        let home = glib::home_dir();
+        let log_text = notify::short_path(&log, &home);
+        if let Some(notice) = notify::exit_notice(&game_name, secs, code, stopped, &log_text) {
+            self.notify(&format!("exit-{game_id}"), &notice);
+        }
         if secs < 8 && code != Some(0) {
             self.toast(&format!(
                 "{game_name} closed right after starting. Log: {}",
@@ -1301,6 +1392,7 @@ impl App {
         self.refresh_shelf();
         self.rebuild_recent();
         self.rebuild_profile();
+        self.sync_saves_after_exit(&game_id);
     }
 
     fn handle_tray(self: &Rc<Self>, event: TrayEvent) {
@@ -1376,6 +1468,7 @@ impl App {
             .game(id)
             .map(|g| g.name.clone())
             .unwrap_or_default();
+        self.stopped.borrow_mut().insert(id.to_owned());
         launcher::stop(id);
         self.toast(&format!("Stopping {name}…"));
     }

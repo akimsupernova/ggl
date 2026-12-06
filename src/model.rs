@@ -273,6 +273,7 @@ pub struct Settings {
     pub fullscreen: bool,
     pub artwork_off: bool,
     pub install_dir: String,
+    pub epic_cloud_saves: bool,
 }
 
 impl Settings {
