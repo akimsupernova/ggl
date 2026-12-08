@@ -161,6 +161,7 @@ label {
 .danger-pill:hover { background-color: rgba(255, 90, 110, 0.55); }
 
 .launch-pill {
+  min-height: 24px;
   background-color: #ffffff;
   background-image: none;
   color: #1c2c6b;
@@ -175,6 +176,25 @@ label {
 }
 .launch-pill:hover { background-color: #eaf1ff; }
 .launch-pill:disabled { background-color: rgba(255, 255, 255, 0.45); color: rgba(28, 44, 107, 0.7); }
+
+.download-pill,
+.download-pill:hover,
+.download-pill:disabled {
+  background-color: rgba(8, 14, 34, 0.72);
+  background-image: none;
+  border: none;
+  border-radius: 999px;
+  padding: 0;
+  min-height: 24px;
+  min-width: 0;
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
+  text-shadow: none;
+}
+progresspill {
+  font-size: 14px;
+  font-weight: 800;
+}
 
 .glass-entry {
   background-color: rgba(255, 255, 255, 0.16);
@@ -311,6 +331,7 @@ progressbar.glass-bar progress {
 }
 
 .stop-pill {
+  min-height: 24px;
   background-color: #ff6b7d;
   background-image: none;
   color: #ffffff;
@@ -327,6 +348,7 @@ progressbar.glass-bar progress {
 
 .loading-pill,
 .loading-pill:disabled {
+  min-height: 24px;
   background-color: #34d399;
   background-image: none;
   color: #053b2a;

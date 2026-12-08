@@ -4,6 +4,7 @@ mod fade;
 mod install_dialog;
 mod net;
 mod pages;
+mod progress_pill;
 mod smooth;
 mod widgets;
 
@@ -23,6 +24,7 @@ use crate::model::{self, Config, Game, GameKind, Library};
 use crate::notify;
 use crate::tray::{self, TrayEvent, TrayHandle};
 use net::{Download, EpicState, NetEvent, SavePhase};
+use progress_pill::ProgressPill;
 use widgets::{avatar_widget, clear, cover_widget, framed, pill_button, text_label};
 
 pub const APP_ID: &str = "dev.glassveil.GamesLauncher";
@@ -139,6 +141,8 @@ struct Widgets {
     stat_launches: gtk::Label,
     play_btn: gtk::Button,
     update_btn: gtk::Button,
+    play_progress: ProgressPill,
+    update_progress: ProgressPill,
     edit_btn: gtk::Button,
     sync_btn: gtk::Button,
     add_btn: gtk::Button,
@@ -366,6 +370,8 @@ impl Widgets {
         let play_btn = pill_button("PLAY", "launch-pill");
         let update_btn = pill_button("↑ UPDATE", "launch-pill");
         update_btn.set_visible(false);
+        let play_progress = ProgressPill::new();
+        let update_progress = ProgressPill::new();
         let edit_btn = pill_button("Edit", "glass-pill");
         let sync_btn = pill_button("Sync saves", "glass-pill");
         sync_btn.set_visible(false);
@@ -487,6 +493,8 @@ impl Widgets {
             stat_launches,
             play_btn,
             update_btn,
+            play_progress,
+            update_progress,
             edit_btn,
             sync_btn,
             add_btn,
@@ -1134,11 +1142,11 @@ impl App {
             installed_epic && self.epic_updates.borrow().contains_key(&game.epic_app);
         if update_pending || update_dl.is_some() {
             w.update_btn.set_visible(true);
-            w.update_btn.set_label(&match &update_dl {
-                Some(dl) if dl.percent > 0.0 => format!("UPDATING {:.0}%", dl.percent),
-                Some(_) => "QUEUED".to_owned(),
-                None => "↑ UPDATE".to_owned(),
-            });
+            match &update_dl {
+                Some(dl) => w.update_progress.show_in(&w.update_btn, dl, "Updating..."),
+                None => w.update_btn.set_label("↑ UPDATE"),
+            }
+            progress_pill::style_button(&w.update_btn, update_dl.is_some());
             w.update_btn
                 .set_sensitive(update_dl.is_none() && !running && !launching);
         }
@@ -1149,13 +1157,18 @@ impl App {
                 .set_label(if busy { "Syncing..." } else { "Sync saves" });
             w.sync_btn.set_sensitive(!busy && !running && !launching);
         }
-        w.play_btn.set_label(&label);
+        match &download {
+            Some(dl) => w.play_progress.show_in(&w.play_btn, dl, "Downloading..."),
+            None => w.play_btn.set_label(&label),
+        }
         w.play_btn
             .set_sensitive(download.is_none() && update_dl.is_none() && !launching);
-        for class in ["launch-pill", "stop-pill", "loading-pill"] {
+        for class in ["launch-pill", "stop-pill", "loading-pill", "download-pill"] {
             w.play_btn.remove_css_class(class);
         }
-        w.play_btn.add_css_class(if launching {
+        w.play_btn.add_css_class(if download.is_some() {
+            "download-pill"
+        } else if launching {
             "loading-pill"
         } else if running {
             "stop-pill"
