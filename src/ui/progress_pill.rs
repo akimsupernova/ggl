@@ -6,9 +6,6 @@ use gtk::subclass::prelude::*;
 use super::net::Download;
 
 glib::wrapper! {
-    /// A pill-shaped download indicator. A blue-to-cyan gradient fills the pill
-    /// from the left as the download progresses, and the label and icon switch
-    /// colour exactly where the fill edge passes under them.
     pub struct ProgressPill(ObjectSubclass<imp::ProgressPill>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
@@ -19,7 +16,6 @@ impl ProgressPill {
         glib::Object::new()
     }
 
-    /// Sets the text shown inside the pill, for example "Downloading...".
     pub fn set_text(&self, text: &str) {
         let imp = self.imp();
         if *imp.text.borrow() != text {
@@ -28,9 +24,6 @@ impl ProgressPill {
         }
     }
 
-    /// Moves the fill towards `fraction` (0.0 to 1.0) with an eased animation.
-    /// `key` identifies what is being downloaded: when it changes, or when the
-    /// value goes backwards, the fill jumps instead of animating.
     pub fn set_progress(&self, fraction: f64, key: &str) {
         let imp = self.imp();
         let fraction = fraction.clamp(0.0, 1.0);
@@ -51,15 +44,12 @@ impl ProgressPill {
         }
     }
 
-    /// Shows `dl` in `button`: the pill replaces the button's label and its
-    /// fill follows the download. `active_text` is shown once bytes are flowing.
     pub fn show_in(&self, button: &gtk::Button, dl: &Download, active_text: &str) {
         self.set_text(if dl.percent > 0.0 { active_text } else { "Queued..." });
         self.set_progress(dl.percent / 100.0, &dl.app_name);
         self.attach(button);
     }
 
-    /// Puts this pill inside `button`, unless it already is its child.
     pub fn attach(&self, button: &gtk::Button) {
         if button.child().as_ref() != Some(self.upcast_ref::<gtk::Widget>()) {
             button.set_child(Some(self));
@@ -73,7 +63,6 @@ impl Default for ProgressPill {
     }
 }
 
-/// Swaps the button between its normal pill style and the download style.
 pub fn style_button(button: &gtk::Button, downloading: bool) {
     if downloading {
         button.remove_css_class("launch-pill");
@@ -97,9 +86,6 @@ mod imp {
     const MAX_FRAME_SECS: f64 = 0.1;
 
     const WIDTH: i32 = 224;
-    // Must match the other pills: 10px padding around a content box of at
-    // least 24px (see `min-height` on `.launch-pill` in style.css), so the
-    // button row never changes height when a download starts or ends.
     const PAD_Y: i32 = 10;
     const MIN_TEXT_H: i32 = 24;
     const ICON: f32 = 18.0;
@@ -233,8 +219,6 @@ mod imp {
         snapshot.restore();
     }
 
-    /// A download arrow with a base line, drawn from rounded bars in an
-    /// 18 x 18 box so that it keeps the same colour rules as the text.
     fn draw_icon(snapshot: &gtk::Snapshot, color: &gdk::RGBA) {
         let thick = 2.4;
         bar(snapshot, color, (9.0, 6.6), 11.5, thick, 90.0);
