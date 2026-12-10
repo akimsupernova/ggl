@@ -513,7 +513,10 @@ pub fn build(gtk_app: &gtk::Application) {
     gtk::Window::set_default_icon_name("glassveil-games-launcher");
 
     let config = Config::load();
-    let library = Library::load();
+    let mut library = Library::load();
+    if library.migrate_artwork() {
+        let _ = library.save();
+    }
     let selected = library.ordered_ids("").first().cloned();
     let fullscreen = config.settings.fullscreen;
 

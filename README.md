@@ -45,7 +45,7 @@ Glassveil Games Launcher is built to stay out of your way and keep your data you
 - **All data is stored locally.** Your config, profile, library, playtime, history, artwork and logs
   live in your home directory (see [Where things live](#where-things-live)). Nothing is uploaded
   and there is no account or cloud service.
-- **Lightweight.** It uses around 200 MB of RAM on average.
+- **Lightweight.** It uses around 250 MB of RAM on average.
 - **Free and open source.** Released under the [Apache License 2.0](LICENSE).
 
 ### What does connect to the internet
@@ -62,7 +62,7 @@ The launcher only talks to the network when you use a feature that needs it:
 
 Install needed dep:
 ```bash
-yay -S --needed steam protonplus xdg-desktop-portal-gtk legendary
+yay -S --needed xdg-desktop-portal-gtk legendary
 ```
 
 If you don't have `yay` install:
@@ -95,12 +95,6 @@ cd ggl
 makepkg -f
 sudo pacman -U glassveil-games-launcher-*-x86_64.pkg.tar.zst
 ```
-
-## Play
-1. Install Proton with `protonplus` this just for windows games
-2. Open Glassveil Games Launcher, go to **Settings** and select your proton build
-3. Login to your Epic Games account (optional)
-4. Download the game and play enjoy!
 
 ## Epic Games
 
@@ -147,11 +141,14 @@ run as a prefix before the game (or before Proton for Windows games).
 - Config and profile: `~/.config/glassveil-games-launcher/config.json`
 - Library and history: `~/.local/share/glassveil-games-launcher/library.json`
 - Wine prefixes: `~/GGL/prefixes/`
-- Epic game installs: the folder you choose when downloading (default `~/GGL/games/`)
-- Downloaded artwork: `~/.local/share/glassveil-games-launcher/artwork/`
+- Epic game installs: (default `~/GGL/games/`)
+- Downloaded artwork: `~/.cache/ggl/artworks/`
 - Game logs: `~/.local/share/glassveil-games-launcher/logs/`
-- Proton is detected in Steam's `compatibilitytools.d` and `steamapps/common`
-  (native and Flatpak) and in `/usr/share/steam/compatibilitytools.d`.
+- Proton: drop the extracted folder (for example `proton-wineland-11.0-20261202`) into
+  `~/GGL/tools/`
+- Proton is also detected in Steam's `compatibilitytools.d` and `steamapps/common`
+  (native and Flatpak) and in `/usr/share/steam/compatibilitytools.d`
+- Settings → Cleanup removes all Proton logs, useless artwork, and leftover temp files
 
 ## Development
 

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -7,6 +8,7 @@ use gtk::{gio, glib};
 
 use super::widgets::{avatar_widget, clear, cover_widget, framed, glass_entry, icon_pill_button, pick_file, pick_folder, pill_button, text_label};
 use super::App;
+use crate::clean;
 use crate::launcher;
 use crate::model;
 
@@ -318,7 +320,7 @@ impl App {
         saves_row.append(&saves_switch);
         page.append(&saves_row);
         self.append_install_dir(page);
-        self.append_history_clear(page);
+        self.append_maintenance(page);
         self.append_about(page);
     }
 
@@ -361,14 +363,21 @@ impl App {
         page.append(&row);
     }
 
-    fn append_history_clear(self: &Rc<Self>, page: &gtk::Box) {
-        const CONFIRM_SECS: u32 = 3;
+    fn append_maintenance(self: &Rc<Self>, page: &gtk::Box) {
+        let title = text_label("Maintenance", "row-title");
+        title.set_hexpand(true);
+        title.set_valign(gtk::Align::Center);
 
-        let title = text_label("Game history", "row-title");
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        text.set_hexpand(true);
-        text.set_valign(gtk::Align::Center);
-        text.append(&title);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_margin_top(6);
+        row.append(&title);
+        row.append(&self.history_clear_button());
+        row.append(&self.clean_button());
+        page.append(&row);
+    }
+
+    fn history_clear_button(self: &Rc<Self>) -> gtk::Button {
+        const CONFIRM_SECS: u32 = 3;
 
         let button = pill_button("Clear history", "glass-pill");
         button.set_valign(gtk::Align::Center);
@@ -406,12 +415,24 @@ impl App {
             app.rebuild_profile();
             app.toast("History cleared.");
         });
+        button
+    }
 
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(6);
-        row.append(&text);
-        row.append(&button);
-        page.append(&row);
+    fn clean_button(self: &Rc<Self>) -> gtk::Button {
+        let button = pill_button("Cleanup", "glass-pill");
+        button.set_valign(gtk::Align::Center);
+
+        let app = Rc::clone(self);
+        button.connect_clicked(move |_| {
+            let mut busy: HashSet<String> = {
+                let st = app.state.borrow();
+                st.running.union(&st.launching).cloned().collect()
+            };
+            busy.extend(app.art_inflight.borrow().iter().cloned());
+            let report = clean::run(&app.state.borrow().library, &busy);
+            app.toast(&report.summary());
+        });
+        button
     }
 
     pub(super) fn open_link(self: &Rc<Self>, uri: &str) {

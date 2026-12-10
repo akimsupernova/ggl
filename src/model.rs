@@ -39,7 +39,23 @@ pub fn legacy_prefix_root() -> PathBuf {
 }
 
 pub fn artwork_dir() -> PathBuf {
+    glib::user_cache_dir().join("ggl").join("artworks")
+}
+
+pub fn legacy_artwork_dir() -> PathBuf {
     glib::user_data_dir().join(APP_DIR).join("artwork")
+}
+
+pub fn tools_root() -> PathBuf {
+    glib::home_dir().join("GGL").join("tools")
+}
+
+pub fn app_config_dir() -> PathBuf {
+    glib::user_config_dir().join(APP_DIR)
+}
+
+pub fn app_data_dir() -> PathBuf {
+    glib::user_data_dir().join(APP_DIR)
 }
 
 pub fn games_root() -> PathBuf {
@@ -68,6 +84,29 @@ pub fn new_id() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{:x}{:02x}", nanos, COUNTER.fetch_add(1, Ordering::Relaxed) % 256)
+}
+
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to)?;
+    fs::remove_file(from)
+}
+
+fn rebase_path(value: &mut String, old: &Path, new: &Path) -> bool {
+    let Ok(rest) = Path::new(value.as_str()).strip_prefix(old) else {
+        return false;
+    };
+    let target = new.join(rest);
+    if !target.is_file() {
+        return false;
+    }
+    *value = target.to_string_lossy().into_owned();
+    true
 }
 
 fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
@@ -152,6 +191,34 @@ impl Library {
 
     pub fn save(&self) -> io::Result<()> {
         save_json(&library_path(), self)
+    }
+
+    pub fn migrate_artwork(&mut self) -> bool {
+        self.migrate_artwork_between(&legacy_artwork_dir(), &artwork_dir())
+    }
+
+    fn migrate_artwork_between(&mut self, old: &Path, new: &Path) -> bool {
+        if let Ok(entries) = fs::read_dir(old) {
+            for entry in entries.flatten() {
+                let from = entry.path();
+                if !from.is_file() {
+                    continue;
+                }
+                let to = new.join(entry.file_name());
+                if to.exists() {
+                    let _ = fs::remove_file(&from);
+                } else {
+                    let _ = move_file(&from, &to);
+                }
+            }
+        }
+        let mut changed = false;
+        for game in &mut self.games {
+            changed |= rebase_path(&mut game.cover, old, new);
+            changed |= rebase_path(&mut game.background, old, new);
+        }
+        let _ = fs::remove_dir(old);
+        changed
     }
 
     pub fn game(&self, id: &str) -> Option<&Game> {
@@ -350,6 +417,34 @@ mod tests {
         let path = prefix_path("18f3a-b_2").expect("plain id");
         assert_eq!(path.parent(), Some(prefix_root().as_path()));
         assert!(path.ends_with("GGL/prefixes/18f3a-b_2"));
+    }
+
+    #[test]
+    fn artwork_moves_to_the_new_folder_and_paths_follow() {
+        let root = std::env::temp_dir().join(format!("ggl-migrate-test-{}", std::process::id()));
+        let (old, new) = (root.join("old"), root.join("new"));
+        fs::create_dir_all(&old).expect("old dir");
+        fs::write(old.join("g1-cover.jpg"), b"x").expect("write");
+        fs::write(old.join("g1-background.jpg"), b"y").expect("write");
+
+        let mut one = game("g1", "One", 0);
+        one.cover = old.join("g1-cover.jpg").to_string_lossy().into_owned();
+        one.background = old.join("g1-background.jpg").to_string_lossy().into_owned();
+        let mut two = game("g2", "Two", 0);
+        two.cover = "/somewhere/else/own.png".into();
+        let mut lib = Library {
+            games: vec![one, two],
+            ..Default::default()
+        };
+
+        assert!(lib.migrate_artwork_between(&old, &new));
+        assert_eq!(lib.games[0].cover, new.join("g1-cover.jpg").to_string_lossy());
+        assert_eq!(lib.games[0].background, new.join("g1-background.jpg").to_string_lossy());
+        assert_eq!(lib.games[1].cover, "/somewhere/else/own.png");
+        assert!(new.join("g1-cover.jpg").is_file());
+        assert!(!old.exists());
+        assert!(!lib.migrate_artwork_between(&old, &new));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod artwork;
+mod clean;
 mod epic;
 mod launcher;
 mod model;

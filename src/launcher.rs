@@ -57,7 +57,11 @@ fn steam_client_path() -> PathBuf {
     steam_roots()
         .into_iter()
         .find(|root| root.is_dir())
-        .unwrap_or_else(|| glib::home_dir().join(".local/share/Steam"))
+        .unwrap_or_else(|| {
+            let fallback = model::tools_root();
+            let _ = fs::create_dir_all(&fallback);
+            fallback
+        })
 }
 
 fn chunks(text: &str) -> Vec<(bool, String)> {
@@ -90,7 +94,9 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 }
 
 pub fn find_protons() -> Vec<ProtonInstall> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
+    let tools = model::tools_root();
+    let _ = fs::create_dir_all(&tools);
+    let mut dirs: Vec<PathBuf> = vec![tools];
     for root in steam_roots() {
         dirs.push(root.join("compatibilitytools.d"));
         dirs.push(root.join("steamapps/common"));
@@ -221,6 +227,10 @@ fn windows_runtime(
         (
             "STEAM_COMPAT_CLIENT_INSTALL_PATH".to_owned(),
             steam_client_path().to_string_lossy().into_owned(),
+        ),
+        (
+            "PROTON_LOG_DIR".to_owned(),
+            model::log_dir().to_string_lossy().into_owned(),
         ),
     ];
     Ok((proton.dir.join("proton").to_string_lossy().into_owned(), envs))
