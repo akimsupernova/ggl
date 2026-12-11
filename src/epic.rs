@@ -1,18 +1,23 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 pub const LOGIN_URL: &str = "https://legendary.gl/epiclogin";
-pub const NOT_INSTALLED: &str =
-    "Legendary is not installed. Install the legendary package to use Epic Games.";
+pub const NOT_INSTALLED: &str = "Legendary is not installed. Install the legendary package to use Epic Games.";
 
 const COVER_TYPES: [&str; 3] = ["DieselGameBoxTall", "DieselStoreFrontTall", "OfferImageTall"];
 const BACKGROUND_TYPES: [&str; 3] = ["DieselGameBox", "DieselStoreFrontWide", "OfferImageWide"];
 const COVER_WIDTH: u64 = 440;
 const BACKGROUND_WIDTH: u64 = 1280;
+const OWNER_ENV: &str = "GLASSVEIL_DL_OWNER";
+pub const GUARD_ARG: &str = "--dl-guard";
+const STOP_GRACE: Duration = Duration::from_secs(20);
+const STOP_POLL: Duration = Duration::from_millis(100);
+const LOCK_MESSAGE: &str = "Another Legendary download is still running. Close it and try again.";
 
 #[derive(Debug, Clone)]
 pub struct EpicGame {
@@ -59,6 +64,7 @@ pub enum Update {
     Progress { percent: f64, eta: String },
     Speed(String),
     SizeMib(f64),
+    SkippedMib(f64),
 }
 
 fn spawn_error(err: std::io::Error) -> String {
@@ -327,7 +333,7 @@ fn join_exe(install_path: &str, executable: &str) -> PathBuf {
 pub fn check_updates() -> Result<Vec<GameUpdate>, String> {
     let (stdout, stderr) = run_both(&["list-installed", "--check-updates", "--tsv"], &[])?;
     if stderr.contains("Login failed") {
-        return Err("Could not check for updates because the Epic login failed. Log in again.".to_owned());
+        return Err("Could not check for updates because the Epic login failed".to_owned());
     }
     Ok(parse_updates(&stdout))
 }
@@ -460,7 +466,137 @@ pub fn parse_line(line: &str) -> Option<Update> {
         let mib: f64 = rest.trim().trim_end_matches("MiB").trim().parse().ok()?;
         return Some(Update::SizeMib(mib));
     }
+    if let Some((_, rest)) = line.split_once("Reusable size:") {
+        let (_, skipped) = rest.split_once(") / ")?;
+        let mib: f64 = skipped.split_whitespace().next()?.parse().ok()?;
+        return Some(Update::SkippedMib(mib));
+    }
     None
+}
+
+fn owner_of(pid: u32) -> Option<u32> {
+    let data = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let prefix = format!("{OWNER_ENV}=");
+    data.split(|b| *b == 0).find_map(|entry| {
+        std::str::from_utf8(entry)
+            .ok()?
+            .strip_prefix(prefix.as_str())?
+            .parse()
+            .ok()
+    })
+}
+
+fn process_running(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    match stat.rsplit_once(')') {
+        Some((_, rest)) => !rest.trim_start().starts_with('Z'),
+        None => false,
+    }
+}
+
+fn marked_processes(wanted: impl Fn(u32) -> bool) -> Vec<u32> {
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| *pid != me && process_running(*pid))
+        .filter(|pid| owner_of(*pid).is_some_and(&wanted))
+        .collect()
+}
+
+fn terminate(pids: &[u32]) {
+    for pid in pids {
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGINT);
+        }
+    }
+    let deadline = Instant::now() + STOP_GRACE;
+    while Instant::now() < deadline && pids.iter().any(|pid| process_running(*pid)) {
+        std::thread::sleep(STOP_POLL);
+    }
+    for pid in pids {
+        if process_running(*pid) && owner_of(*pid).is_some() {
+            unsafe {
+                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+pub fn reap_orphans() -> bool {
+    let me = std::process::id();
+    let pids = marked_processes(|owner| owner != me && !process_running(owner));
+    if pids.is_empty() {
+        return false;
+    }
+    terminate(&pids);
+    true
+}
+
+fn watch_launcher(mut pipe: impl Read, owner: u32) {
+    let mut byte = [0u8; 1];
+    loop {
+        match pipe.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    terminate(&marked_processes(|o| o == owner));
+}
+
+pub fn run_guard(owner: u32) {
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+    }
+    watch_launcher(std::io::stdin().lock(), owner);
+}
+
+fn spawn_guard() -> Option<Child> {
+    Command::new("/proc/self/exe")
+        .arg(GUARD_ARG)
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()
+}
+
+fn disarm_guard(mut guard: Child) {
+    if let Some(mut stdin) = guard.stdin.take() {
+        let _ = stdin.write_all(b"x");
+    }
+    let _ = guard.wait();
+}
+
+fn detach(command: &mut Command) -> &mut Command {
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    command.process_group(0)
+}
+
+fn install_failure(line: &str) -> Option<&'static str> {
+    if line.contains("Failed to acquire installed data lock") {
+        Some(LOCK_MESSAGE)
+    } else if line.contains("Installation failed after") {
+        Some("The download failed. Press download again to resume it.")
+    } else if line.contains("aborted via KeyboardInterrupt") {
+        Some("The download was interrupted.")
+    } else {
+        None
+    }
 }
 
 pub fn install(
@@ -470,6 +606,9 @@ pub fn install(
     on_start: impl FnOnce(u32),
     mut on_update: impl FnMut(Update),
 ) -> Result<(), String> {
+    reap_orphans();
+
+    let guard = spawn_guard();
     let mut command = Command::new("legendary");
     command.args(["install", app_name, "--platform", "Windows"]);
     if update {
@@ -477,17 +616,26 @@ pub fn install(
     } else {
         command.arg("--base-path").arg(base_path);
     }
-    let mut child = command
+    command
         .args(["--skip-dlcs", "--skip-sdl", "-y"])
+        .env(OWNER_ENV, std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(spawn_error)?;
+        .stderr(Stdio::piped());
+    let spawned = detach(&mut command).spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(err) => {
+            if let Some(guard) = guard {
+                disarm_guard(guard);
+            }
+            return Err(spawn_error(err));
+        }
+    };
     on_start(child.id());
 
     let mut last_error: Option<String> = None;
+    let mut failure: Option<&'static str> = None;
     if let Some(stderr) = child.stderr.take() {
         let mut reader = BufReader::new(stderr);
         let mut raw = Vec::new();
@@ -501,6 +649,8 @@ pub fn install(
             let line = text.trim();
             if let Some(update) = parse_line(line) {
                 on_update(update);
+            } else if let Some(message) = install_failure(line) {
+                failure.get_or_insert(message);
             } else if line.contains("ERROR") || line.contains("CRITICAL") {
                 last_error = Some(clean_error_line(line));
             }
@@ -510,7 +660,15 @@ pub fn install(
 
     let status = child
         .wait()
-        .map_err(|e| format!("Could not wait for Legendary: {e}"))?;
+        .map_err(|e| format!("Could not wait for Legendary: {e}"));
+    if let Some(guard) = guard {
+        disarm_guard(guard);
+    }
+    let status = status?;
+
+    if let Some(message) = failure {
+        return Err(message.to_owned());
+    }
     if status.success() {
         Ok(())
     } else {
@@ -544,6 +702,15 @@ mod tests {
             parse_line("[cli] INFO: Install size: 88851.04 MiB"),
             Some(Update::SizeMib(88851.04))
         );
+        assert_eq!(
+            parse_line("[cli] INFO: Reusable size: 12.50 MiB (chunks) / 40960.25 MiB (unchanged / skipped)"),
+            Some(Update::SkippedMib(40960.25))
+        );
+        assert_eq!(
+            parse_line("[cli] INFO: Reusable size: 0.00 MiB (chunks) / 0.00 MiB (unchanged / skipped)"),
+            Some(Update::SkippedMib(0.0))
+        );
+        assert_eq!(parse_line("[cli] INFO: Reusable size: garbage"), None);
         assert_eq!(parse_line("[DLManager] INFO:  + Disk\t- 0.00 MiB/s (write) / 0.00 MiB/s (read)"), None);
         assert_eq!(parse_line("[Core] INFO: Parsing game manifest..."), None);
     }
@@ -699,5 +866,94 @@ mod tests {
             games[1].background_urls,
             ["https://cdn/wide.jpg?h=720&resize=1&w=1280", "https://cdn/wide.jpg"]
         );
+    }
+
+    #[test]
+    fn spots_installs_that_legendary_reports_as_success() {
+        let lock = "[cli] CRITICAL: Failed to acquire installed data lock, only one instance of \
+                    Legendary may install/import/move applications at a time.";
+        assert_eq!(install_failure(lock), Some(LOCK_MESSAGE));
+        assert!(install_failure("[cli] INFO: Installation failed after 3.20 seconds.").is_some());
+        assert!(
+            install_failure("[cli] INFO: Command was aborted via KeyboardInterrupt, cleaning up...")
+                .is_some()
+        );
+        assert_eq!(install_failure("[cli] INFO: Finished installation process in 12.50 seconds."), None);
+    }
+
+    fn sleeper(owner: u32) -> std::process::Child {
+        let child = Command::new("sleep")
+            .arg("60")
+            .env(OWNER_ENV, owner.to_string())
+            .spawn()
+            .expect("sleep starts");
+        for _ in 0..200 {
+            if owner_of(child.id()) == Some(owner) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child
+    }
+
+    #[test]
+    fn stops_downloads_left_by_a_dead_launcher() {
+        let mut gone = Command::new("true").spawn().expect("true starts");
+        let dead_owner = gone.id();
+        gone.wait().expect("true ends");
+        let mut orphan = sleeper(dead_owner);
+        assert!(reap_orphans());
+        let status = orphan.wait().expect("orphan ends");
+        assert!(!status.success());
+    }
+
+    #[test]
+    fn keeps_downloads_of_a_live_launcher() {
+        let mut mine = sleeper(std::process::id());
+        let before = marked_processes(|owner| owner == std::process::id());
+        assert!(before.contains(&mine.id()));
+        let _ = reap_orphans();
+        assert!(process_running(mine.id()));
+        let _ = mine.kill();
+        let _ = mine.wait();
+    }
+
+    #[test]
+    fn guard_stops_downloads_when_the_pipe_closes() {
+        use std::os::unix::net::UnixStream;
+        let owner = 999_999_999;
+        let mut download = sleeper(owner);
+        let (reader, writer) = UnixStream::pair().expect("socket pair");
+        drop(writer);
+        watch_launcher(reader, owner);
+        assert!(!download.wait().expect("download ends").success());
+    }
+
+    #[test]
+    fn guard_leaves_downloads_alone_when_disarmed() {
+        use std::os::unix::net::UnixStream;
+        let owner = 999_999_998;
+        let mut download = sleeper(owner);
+        let (reader, mut writer) = UnixStream::pair().expect("socket pair");
+        writer.write_all(b"x").expect("disarm");
+        watch_launcher(reader, owner);
+        assert!(process_running(download.id()));
+        let _ = download.kill();
+        let _ = download.wait();
+    }
+
+    #[test]
+    fn downloads_still_stop_when_the_launcher_ignores_sigint() {
+        let previous = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let spawned = detach(&mut command).spawn();
+        unsafe {
+            libc::signal(libc::SIGINT, previous);
+        }
+        let mut child = spawned.expect("sleep starts");
+        stop(child.id());
+        let status = child.wait().expect("sleep ends");
+        assert!(!status.success());
     }
 }

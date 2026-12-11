@@ -58,6 +58,10 @@ pub fn app_data_dir() -> PathBuf {
     glib::user_data_dir().join(APP_DIR)
 }
 
+pub fn downloads_path() -> PathBuf {
+    app_data_dir().join("downloads.json")
+}
+
 pub fn games_root() -> PathBuf {
     glib::home_dir().join("GGL").join("games")
 }

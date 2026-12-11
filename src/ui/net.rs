@@ -7,6 +7,7 @@ use gtk4::prelude::GtkWindowExt;
 
 use super::App;
 use crate::artwork;
+use crate::dlstore::{self, SavedDownload};
 use crate::epic::{self, EpicGame, GameUpdate, InstalledEpic, SaveMode, SaveSync, Update};
 use crate::model::{self, Game, GameKind};
 use crate::notify::{self, Notice};
@@ -31,6 +32,9 @@ pub enum NetEvent {
     DownloadFinished {
         app_name: String,
         result: Result<(), String>,
+    },
+    ResumeDownloads {
+        reaped: bool,
     },
     EpicInstalled {
         app_name: String,
@@ -85,9 +89,14 @@ pub struct Download {
     pub title: String,
     pub status: DlStatus,
     pub percent: f64,
+    pub run_percent: f64,
     pub eta: String,
     pub speed: String,
     pub size_mib: f64,
+    pub skipped_mib: f64,
+    pub skip_base_mib: Option<f64>,
+    pub done_mib: f64,
+    pub total_mib: f64,
     pub pid: Option<u32>,
     pub cancel_requested: bool,
     pub base_path: PathBuf,
@@ -95,20 +104,49 @@ pub struct Download {
 }
 
 impl Download {
-    fn new(app_name: &str, title: &str, base_path: PathBuf, update: bool) -> Self {
+    fn new(
+        app_name: &str,
+        title: &str,
+        base_path: PathBuf,
+        update: bool,
+        saved_skip_mib: Option<f64>,
+    ) -> Self {
         Self {
             app_name: app_name.to_owned(),
             title: title.to_owned(),
             status: DlStatus::Queued,
             percent: 0.0,
+            run_percent: 0.0,
             eta: String::new(),
             speed: String::new(),
             size_mib: 0.0,
+            skipped_mib: 0.0,
+            skip_base_mib: if update { saved_skip_mib } else { Some(0.0) },
+            done_mib: 0.0,
+            total_mib: 0.0,
             pid: None,
             cancel_requested: false,
             base_path,
             update,
         }
+    }
+
+    pub fn refresh_progress(&mut self) {
+        let run_fraction = (self.run_percent / 100.0).clamp(0.0, 1.0);
+        let size = self.size_mib;
+        let skipped = self.skipped_mib.clamp(0.0, size.max(0.0));
+        let base = self.skip_base_mib.unwrap_or(skipped).clamp(0.0, skipped);
+        let job_total = size - base;
+        if size <= 0.0 || job_total <= 0.0 {
+            self.percent = self.run_percent.clamp(0.0, 100.0);
+            self.done_mib = 0.0;
+            self.total_mib = 0.0;
+            return;
+        }
+        let done = (skipped - base) + (size - skipped) * run_fraction;
+        self.done_mib = done;
+        self.total_mib = job_total;
+        self.percent = (done / job_total * 100.0).clamp(0.0, 100.0);
     }
 
     pub fn is_active(&self) -> bool {
@@ -135,18 +173,18 @@ fn fmt_mib(mib: f64) -> String {
 
 pub fn download_detail(dl: &Download) -> String {
     match &dl.status {
-        DlStatus::Queued => "Waiting in the queue".to_owned(),
+        DlStatus::Queued => "Waiting the queue".to_owned(),
         DlStatus::Running if dl.cancel_requested => "Stopping...".to_owned(),
         DlStatus::Running => {
             let mut parts = vec![format!("{:.1}%", dl.percent)];
+            if dl.total_mib > 0.0 {
+                parts.push(format!("{} / {}", fmt_mib(dl.done_mib), fmt_mib(dl.total_mib)));
+            }
             if !dl.speed.is_empty() {
                 parts.push(dl.speed.clone());
             }
-            if !dl.eta.is_empty() && dl.percent > 0.0 {
+            if !dl.eta.is_empty() && dl.run_percent > 0.0 {
                 parts.push(format!("ETA {}", dl.eta));
-            }
-            if dl.size_mib > 0.0 {
-                parts.push(fmt_mib(dl.size_mib));
             }
             parts.join(" · ")
         }
@@ -212,7 +250,7 @@ impl App {
                     }
                     Ok(None) => {
                         *self.epic_state.borrow_mut() = EpicState::LoggedOut;
-                        self.toast("The Epic login did not finish. Try again.");
+                        self.toast("Epic login did not finish. Try again.");
                         self.refresh_epic_views();
                     }
                     Err(message) => {
@@ -264,6 +302,7 @@ impl App {
                 }
             }
             NetEvent::DownloadUpdate { app_name, update } => {
+                let mut new_baseline = None;
                 {
                     let mut downloads = self.downloads.borrow_mut();
                     let Some(dl) = downloads.iter_mut().find(|d| d.app_name == app_name) else {
@@ -271,12 +310,23 @@ impl App {
                     };
                     match update {
                         Update::Progress { percent, eta } => {
-                            dl.percent = percent;
+                            dl.run_percent = percent;
                             dl.eta = eta;
                         }
                         Update::Speed(speed) => dl.speed = speed,
                         Update::SizeMib(mib) => dl.size_mib = mib,
+                        Update::SkippedMib(mib) => {
+                            dl.skipped_mib = mib;
+                            if dl.skip_base_mib.is_none() {
+                                dl.skip_base_mib = Some(mib);
+                                new_baseline = Some(mib);
+                            }
+                        }
                     }
+                    dl.refresh_progress();
+                }
+                if let Some(mib) = new_baseline {
+                    self.persist_downloads(|list| dlstore::set_skip(list, &app_name, mib));
                 }
                 self.update_download_row(&app_name);
                 let selected_is_it = self
@@ -300,6 +350,8 @@ impl App {
                         } else {
                             match &result {
                                 Ok(()) => {
+                                    dl.run_percent = 100.0;
+                                    dl.refresh_progress();
                                     dl.percent = 100.0;
                                     dl.status = DlStatus::Done;
                                     finished = true;
@@ -317,7 +369,12 @@ impl App {
                     }
                 }
                 if finished {
+                    self.forget_saved_download(&app_name);
                     self.link_epic_install(&app_name);
+                } else if failure.is_some() {
+                    self.persist_downloads(|list| dlstore::deactivate(list, &app_name));
+                } else {
+                    self.forget_saved_download(&app_name);
                 }
                 if updated {
                     self.epic_updates.borrow_mut().remove(&app_name);
@@ -332,6 +389,7 @@ impl App {
                 self.update_info();
                 self.start_next_download();
             }
+            NetEvent::ResumeDownloads { reaped } => self.resume_saved_downloads(reaped),
             NetEvent::EpicLaunchArgs { game_id, result } => {
                 self.epic_launch_ready(&game_id, result);
             }
@@ -400,6 +458,14 @@ impl App {
         if changed {
             self.refresh_shelf();
         }
+    }
+
+    pub fn stop_leftover_downloads(self: &Rc<Self>) {
+        let net = self.net.clone();
+        std::thread::spawn(move || {
+            let reaped = epic::reap_orphans();
+            let _ = net.send_blocking(NetEvent::ResumeDownloads { reaped });
+        });
     }
 
     pub fn ensure_epic_status(self: &Rc<Self>) {
@@ -481,20 +547,86 @@ impl App {
     }
 
     pub fn queue_download(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf, update: bool) {
+        if self.enqueue_download(app_name, title, base, update) {
+            let verb = if update { "Updating" } else { "Downloading" };
+            self.toast(&format!("{verb} {title}..."));
+        }
+    }
+
+    fn enqueue_download(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf, update: bool) -> bool {
         {
-            let mut downloads = self.downloads.borrow_mut();
+            let downloads = self.downloads.borrow();
             if downloads.iter().any(|d| d.app_name == app_name && d.is_active()) {
                 drop(downloads);
                 self.toast(&format!("{title} is already downloading."));
-                return;
+                return false;
             }
-            downloads.retain(|d| d.app_name != app_name);
-            downloads.push(Download::new(app_name, title, base, update));
         }
-        let verb = if update { "Updating" } else { "Downloading" };
-        self.toast(&format!("{verb} {title}..."));
+        let entry = SavedDownload {
+            app_name: app_name.to_owned(),
+            title: title.to_owned(),
+            base_path: base.clone(),
+            update,
+            skip_mib: None,
+            active: true,
+        };
+        let mut saved_skip = None;
+        self.persist_downloads(|list| {
+            dlstore::upsert(list, entry);
+            saved_skip = list
+                .iter()
+                .find(|d| d.app_name == app_name)
+                .and_then(|d| d.skip_mib);
+        });
+        {
+            let mut downloads = self.downloads.borrow_mut();
+            downloads.retain(|d| d.app_name != app_name);
+            downloads.push(Download::new(app_name, title, base, update, saved_skip));
+        }
         self.after_download_change();
         self.start_next_download();
+        true
+    }
+
+    fn persist_downloads(&self, change: impl FnOnce(&mut Vec<SavedDownload>)) {
+        let _ = dlstore::edit(&model::downloads_path(), change);
+    }
+
+    fn forget_saved_download(&self, app_name: &str) {
+        self.persist_downloads(|list| dlstore::remove(list, app_name));
+    }
+
+    fn resume_saved_downloads(self: &Rc<Self>, reaped: bool) {
+        let saved: Vec<SavedDownload> = dlstore::load(&model::downloads_path())
+            .into_iter()
+            .filter(|d| d.active)
+            .collect();
+        let mut resumed: Vec<String> = Vec::new();
+        for item in saved {
+            let known = self
+                .state
+                .borrow()
+                .library
+                .games
+                .iter()
+                .any(|g| g.epic_app == item.app_name);
+            if !known {
+                self.forget_saved_download(&item.app_name);
+                continue;
+            }
+            let title = item.title.clone();
+            if self.enqueue_download(&item.app_name, &item.title, item.base_path, item.update) {
+                resumed.push(title);
+            }
+        }
+        match resumed.as_slice() {
+            [] if reaped => self.toast(
+                "Stopped a download left running by the previous session",
+            ),
+            [] => {}
+            [only] => self.toast(&format!("Resuming {only} where it stopped...")),
+            many => self.toast(&format!("Resuming {} downloads where they stopped...", many.len())),
+        }
     }
 
     pub fn epic_update(self: &Rc<Self>, app_name: &str) {
@@ -509,7 +641,7 @@ impl App {
             }
         };
         if self.state.borrow().running.contains(&id) {
-            self.toast(&format!("Close {title} before updating it."));
+            self.toast(&format!("Close {title} before updating"));
             return;
         }
         let base = match update.install_path.parent() {
@@ -738,6 +870,7 @@ impl App {
                 _ => None,
             }
         };
+        self.forget_saved_download(app_name);
         if let Some(pid) = pid {
             epic::stop(pid);
         }
@@ -748,6 +881,9 @@ impl App {
         self.downloads
             .borrow_mut()
             .retain(|d| !(d.app_name == app_name && !d.is_active()));
+        if !self.download_active(app_name) {
+            self.forget_saved_download(app_name);
+        }
         self.rebuild_downloads();
     }
 
@@ -997,6 +1133,7 @@ impl App {
     }
 
     pub fn start_background_work(self: &Rc<Self>) {
+        self.stop_leftover_downloads();
         let has_epic = self.state.borrow().library.games.iter().any(Game::is_epic);
         if has_epic {
             self.ensure_epic_status();
@@ -1008,6 +1145,98 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn job(update: bool, saved_skip: Option<f64>) -> Download {
+        Download::new("Kinglet", "Kinglet", PathBuf::from("/games"), update, saved_skip)
+    }
+
+    #[test]
+    fn a_fresh_install_reports_its_own_percent_and_sizes() {
+        let mut dl = job(false, None);
+        dl.size_mib = 1000.0;
+        dl.skipped_mib = 0.0;
+        dl.run_percent = 25.0;
+        dl.refresh_progress();
+        assert!((dl.percent - 25.0).abs() < 1e-9);
+        assert!((dl.done_mib - 250.0).abs() < 1e-9);
+        assert!((dl.total_mib - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_resumed_install_continues_from_what_is_already_on_disk() {
+        let mut dl = job(false, None);
+        dl.size_mib = 1000.0;
+        dl.skipped_mib = 400.0;
+        dl.run_percent = 0.0;
+        dl.refresh_progress();
+        assert!((dl.percent - 40.0).abs() < 1e-9, "starts at the resumed position");
+        assert!((dl.done_mib - 400.0).abs() < 1e-9);
+
+        dl.run_percent = 50.0;
+        dl.refresh_progress();
+        assert!((dl.percent - 70.0).abs() < 1e-9);
+        assert!((dl.done_mib - 700.0).abs() < 1e-9);
+
+        dl.run_percent = 100.0;
+        dl.refresh_progress();
+        assert!((dl.percent - 100.0).abs() < 1e-9);
+        assert!((dl.done_mib - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_update_only_counts_the_files_that_change() {
+        let mut dl = job(true, Some(900.0));
+        dl.size_mib = 1000.0;
+        dl.skipped_mib = 900.0;
+        dl.run_percent = 0.0;
+        dl.refresh_progress();
+        assert_eq!(dl.percent, 0.0);
+        assert!((dl.total_mib - 100.0).abs() < 1e-9);
+        dl.skipped_mib = 960.0;
+        dl.run_percent = 0.0;
+        dl.refresh_progress();
+        assert!((dl.percent - 60.0).abs() < 1e-9);
+        assert!((dl.done_mib - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_first_update_run_learns_its_baseline_from_the_skipped_size() {
+        let mut dl = job(true, None);
+        assert_eq!(dl.skip_base_mib, None);
+        dl.size_mib = 1000.0;
+        dl.skipped_mib = 900.0;
+        dl.refresh_progress();
+        assert_eq!(dl.percent, 0.0);
+    }
+
+    #[test]
+    fn progress_falls_back_to_legendarys_percent_without_sizes() {
+        let mut dl = job(false, None);
+        dl.run_percent = 12.5;
+        dl.refresh_progress();
+        assert!((dl.percent - 12.5).abs() < 1e-9);
+        assert_eq!(dl.total_mib, 0.0);
+    }
+
+    #[test]
+    fn the_detail_line_shows_downloaded_and_total_size() {
+        let mut dl = job(false, None);
+        dl.status = DlStatus::Running;
+        dl.size_mib = 2048.0;
+        dl.skipped_mib = 1024.0;
+        dl.run_percent = 50.0;
+        dl.speed = "20.00 MiB/s".into();
+        dl.eta = "00:10:00".into();
+        dl.refresh_progress();
+        assert_eq!(
+            download_detail(&dl),
+            "75.0% · 1.5 GiB / 2.0 GiB · 20.00 MiB/s · ETA 00:10:00"
+        );
+        dl.run_percent = 0.0;
+        dl.eta = "00:00:00".into();
+        dl.refresh_progress();
+        assert!(!download_detail(&dl).contains("ETA"), "no ETA before Legendary has one");
+    }
 
     #[test]
     fn same_dir_follows_symlinks_and_trailing_slashes() {
