@@ -46,15 +46,6 @@ impl App {
             page.append(&wrapped(&working));
         }
 
-        if logged_in {
-            let check = pill_button("Check for updates", "glass-pill");
-            check.set_halign(gtk::Align::Start);
-            check.set_sensitive(working.is_empty());
-            let app = Rc::clone(self);
-            check.connect_clicked(move |_| app.check_epic_updates(true));
-            page.append(&check);
-        }
-
         let updates = self.pending_updates();
         if logged_in && !updates.is_empty() {
             page.append(&text_label("UPDATES AVAILABLE", "field-label"));
