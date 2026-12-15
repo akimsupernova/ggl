@@ -67,7 +67,7 @@ pub fn games_root() -> PathBuf {
 }
 
 pub fn log_dir() -> PathBuf {
-    glib::user_data_dir().join(APP_DIR).join("logs")
+    glib::home_dir().join("GGL").join("logs")
 }
 
 pub fn log_path(game_id: &str) -> PathBuf {

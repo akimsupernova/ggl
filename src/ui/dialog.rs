@@ -87,11 +87,10 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         kind_windows.connect_toggled(move |b| proton_box.set_sensitive(b.is_active()));
     }
 
-    let extra = glass_entry(r#"WINEDLLOVERRIDES="dinput8=n,b" gamemoderun"#, &base.extra);
-
-    let cover = glass_entry("Optional square cover image", &base.cover);
+    let extra = glass_entry(r#"Enter a command..."#, &base.extra);
+    let cover = glass_entry("Optional cover", &base.cover);
     let cover_browse = pill_button("Browse", "glass-pill");
-    let background = glass_entry("Optional wide background image", &base.background);
+    let background = glass_entry("Optional background", &base.background);
     let background_browse = pill_button("Browse", "glass-pill");
 
     let error = text_label("", "dialog-error");
