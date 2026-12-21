@@ -22,6 +22,7 @@ use crate::epic;
 use crate::launcher::{self, Event, ProtonInstall};
 use crate::model::{self, Config, Game, GameKind, Library};
 use crate::notify;
+use crate::proton_dl;
 use crate::tray::{self, TrayEvent, TrayHandle};
 use net::{Download, EpicState, NetEvent, SavePhase};
 use progress_pill::ProgressPill;
@@ -159,6 +160,9 @@ pub struct App {
     pub window: gtk::ApplicationWindow,
     pub state: RefCell<State>,
     pub protons: RefCell<Vec<ProtonInstall>>,
+    proton_dl_status: RefCell<Option<proton_dl::Progress>>,
+    proton_dl_widgets: RefCell<Option<(gtk::ProgressBar, gtk::Label)>>,
+    pending_launch: RefCell<Option<String>>,
     tx: async_channel::Sender<Event>,
     tray: Option<TrayHandle>,
     net: async_channel::Sender<NetEvent>,
@@ -547,6 +551,9 @@ pub fn build(gtk_app: &gtk::Application) {
             launching: HashSet::new(),
         }),
         protons: RefCell::new(launcher::find_protons()),
+        proton_dl_status: RefCell::new(None),
+        proton_dl_widgets: RefCell::new(None),
+        pending_launch: RefCell::new(None),
         tx,
         tray,
         net: net_tx,
@@ -849,24 +856,21 @@ impl App {
         tile.add_css_class("tile");
         tile.set_valign(gtk::Align::End);
 
-        if self.state.borrow().running.contains(&game.id) {
-            let badge = gtk::Label::builder()
-                .label("● PLAYING")
-                .halign(gtk::Align::Start)
-                .valign(gtk::Align::Start)
-                .css_classes(["tile-badge"])
-                .build();
-            tile.add_overlay(&badge);
-        }
-        if game.needs_download() {
-            let text = if self.download_active(&game.epic_app) { "↓ DOWNLOADING" } else { "↓ GET" };
-            let badge = gtk::Label::builder()
+        let make_badge = |text: &str, classes: &[&str]| {
+            gtk::Label::builder()
                 .label(text)
                 .halign(gtk::Align::Start)
                 .valign(gtk::Align::Start)
-                .css_classes(["tile-badge", "tile-badge-get"])
-                .build();
-            tile.add_overlay(&badge);
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(classes.to_vec())
+                .build()
+        };
+        if self.state.borrow().running.contains(&game.id) {
+            tile.add_overlay(&make_badge("● PLAYING", &["tile-badge"]));
+        }
+        if game.needs_download() {
+            let text = if self.download_active(&game.epic_app) { "↓ DOWNLOADING" } else { "↓ GET" };
+            tile.add_overlay(&make_badge(text, &["tile-badge", "tile-badge-get"]));
         }
         let has_update = game.is_epic()
             && !game.needs_download()
@@ -874,13 +878,7 @@ impl App {
             && self.epic_updates.borrow().contains_key(&game.epic_app);
         if has_update {
             let text = if self.download_active(&game.epic_app) { "↑ UPDATING" } else { "↑ UPDATE" };
-            let badge = gtk::Label::builder()
-                .label(text)
-                .halign(gtk::Align::Start)
-                .valign(gtk::Align::Start)
-                .css_classes(["tile-badge", "tile-badge-get"])
-                .build();
-            tile.add_overlay(&badge);
+            tile.add_overlay(&make_badge(text, &["tile-badge", "tile-badge-get"]));
         }
 
         let select_click = gtk::GestureClick::new();
@@ -1079,6 +1077,11 @@ impl App {
             let sizes = shelf_sizes(tiles.len(), focus);
             for ((_, tile), size) in tiles.iter().zip(&sizes) {
                 tile.set_size_request(*size, *size);
+                if *size < 170 {
+                    tile.add_css_class("tile-compact");
+                } else {
+                    tile.remove_css_class("tile-compact");
+                }
             }
         }
         if let Some(bias) = scroll_bias {
@@ -1122,11 +1125,21 @@ impl App {
         } else {
             None
         };
+        let waiting_proton = self.pending_launch.borrow().as_deref() == Some(game.id.as_str());
         let label = if game.needs_download() {
             match &download {
                 Some(dl) if dl.percent > 0.0 => format!("DOWNLOADING {:.0}%", dl.percent),
                 Some(_) => "QUEUED".to_owned(),
                 None => "DOWNLOAD".to_owned(),
+            }
+        } else if waiting_proton {
+            match self.proton_dl_status.borrow().as_ref() {
+                Some(proton_dl::Progress::Downloading { percent, .. }) => {
+                    format!("PROTON {percent:.0}%")
+                }
+                Some(proton_dl::Progress::Verifying) => "VERIFYING PROTON".to_owned(),
+                Some(proton_dl::Progress::Extracting) => "EXTRACTING PROTON".to_owned(),
+                _ => "INSTALLING PROTON".to_owned(),
             }
         } else if launching {
             "LOADING".to_owned()
@@ -1146,7 +1159,10 @@ impl App {
         if update_pending || update_dl.is_some() {
             w.update_btn.set_visible(true);
             match &update_dl {
-                Some(dl) => w.update_progress.show_in(&w.update_btn, dl, "Updating..."),
+                Some(dl) => {
+                    let text = if dl.repair { "Repairing..." } else { "Updating..." };
+                    w.update_progress.show_in(&w.update_btn, dl, text);
+                }
                 None => w.update_btn.set_label("↑ UPDATE"),
             }
             progress_pill::style_button(&w.update_btn, update_dl.is_some());
@@ -1164,12 +1180,13 @@ impl App {
             Some(dl) => w.play_progress.show_in(&w.play_btn, dl, "Downloading..."),
             None => w.play_btn.set_label(&label),
         }
-        w.play_btn
-            .set_sensitive(download.is_none() && update_dl.is_none() && !launching);
+        w.play_btn.set_sensitive(
+            download.is_none() && update_dl.is_none() && !launching && !waiting_proton,
+        );
         for class in ["launch-pill", "stop-pill", "loading-pill", "download-pill"] {
             w.play_btn.remove_css_class(class);
         }
-        w.play_btn.add_css_class(if download.is_some() {
+        w.play_btn.add_css_class(if download.is_some() || waiting_proton {
             "download-pill"
         } else if launching {
             "loading-pill"
@@ -1279,6 +1296,21 @@ impl App {
             return;
         }
 
+        if game.kind == GameKind::Windows && self.protons.borrow().is_empty() {
+            *self.protons.borrow_mut() = launcher::find_protons();
+        }
+        if game.kind == GameKind::Windows && self.protons.borrow().is_empty() {
+            *self.pending_launch.borrow_mut() = Some(id.to_owned());
+            if self.proton_dl_status.borrow().is_none() {
+                self.toast("No Proton installed. Downloading Proton Wineland first...");
+                self.install_proton_wineland();
+            } else {
+                self.toast("Waiting for Proton Wineland to finish installing...");
+            }
+            self.update_info();
+            return;
+        }
+
         if game.is_epic() {
             self.state.borrow_mut().launching.insert(id.to_owned());
             self.update_info();
@@ -1331,11 +1363,14 @@ impl App {
         );
         match result {
             Ok(started) => {
-                {
+                let save_err = {
                     let mut st = self.state.borrow_mut();
                     st.running.insert(game.id.clone());
                     st.library.record_launch(&game.id, started);
-                    let _ = st.library.save();
+                    st.library.save().err()
+                };
+                if let Some(err) = save_err {
+                    self.toast(&format!("Could not save library: {err}"));
                 }
                 self.stopped.borrow_mut().remove(&game.id);
                 self.toast(&format!("Launching {}…", game.name));
@@ -1383,12 +1418,15 @@ impl App {
             code,
             log,
         } = event;
-        {
+        let save_err = {
             let mut st = self.state.borrow_mut();
             st.running.remove(&game_id);
             st.library.record_session(&game_id, &game_name, started, secs);
             st.library.set_session_start(&game_id, 0);
-            let _ = st.library.save();
+            st.library.save().err()
+        };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
         }
         let stopped = self.stopped.borrow_mut().remove(&game_id);
         let home = glib::home_dir();
@@ -1396,7 +1434,7 @@ impl App {
         if let Some(notice) = notify::exit_notice(&game_name, secs, code, stopped, &log_text) {
             self.notify(&format!("exit-{game_id}"), &notice);
         }
-        if secs < 8 && code != Some(0) {
+        if !stopped && secs < 8 && code != Some(0) {
             self.toast(&format!(
                 "{game_name} closed right after starting. Log: {}",
                 log.display()
@@ -1492,11 +1530,14 @@ impl App {
     pub fn upsert_game(self: &Rc<Self>, game: Game) {
         let id = game.id.clone();
         let art_id = id.clone();
-        {
+        let save_err = {
             let mut st = self.state.borrow_mut();
             st.library.upsert(game);
             st.selected = Some(id);
-            let _ = st.library.save();
+            st.library.save().err()
+        };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
         }
         self.bg_current.borrow_mut().clear();
         self.refresh_all();
@@ -1526,7 +1567,7 @@ impl App {
             self.toast("Games from your Epic account stay in the library until you log out.");
             return;
         }
-        {
+        let save_err = {
             let mut st = self.state.borrow_mut();
             if is_epic {
                 if let Some(game) = st.library.games.iter_mut().find(|g| g.id == id) {
@@ -1538,14 +1579,17 @@ impl App {
                     st.selected = None;
                 }
             }
-            let _ = st.library.save();
+            st.library.save().err()
+        };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
         }
         let id = id.to_owned();
         std::thread::spawn(move || {
-            launcher::remove_prefix(&id);
             if is_epic {
                 let _ = epic::uninstall(&epic_app);
             } else {
+                launcher::remove_prefix(&id);
                 artwork::remove(&id);
             }
         });
@@ -1553,8 +1597,11 @@ impl App {
         self.refresh_all();
     }
 
-    pub fn save_config(&self) {
-        let _ = self.state.borrow().config.save();
+    pub fn save_config(self: &Rc<Self>) {
+        let err = self.state.borrow().config.save().err();
+        if let Some(err) = err {
+            self.toast(&format!("Could not save settings: {err}"));
+        }
     }
 }
 

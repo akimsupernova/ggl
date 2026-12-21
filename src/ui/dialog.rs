@@ -138,12 +138,13 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     actions.set_margin_top(-6);
     if editing && !base.needs_download() {
-        let delete = pill_button("Uninstall", "danger-pill");
+        let initial_label = if base.is_epic() { "Uninstall" } else { "Remove" };
+        let delete = pill_button(initial_label, "danger-pill");
         let armed = Rc::new(Cell::new(false));
         let confirm_label = if base.is_epic() {
             "Press again to uninstall"
         } else if base.kind == GameKind::Windows {
-            "Delete game and prefix?"
+            "Remove entry and prefix?"
         } else {
             "Click again to confirm"
         };
@@ -160,6 +161,23 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             }
         });
         actions.append(&delete);
+    }
+    if editing && base.is_epic() && !base.needs_download() {
+        let repair = pill_button("Repair game files", "glass-pill");
+        let armed = Rc::new(Cell::new(false));
+        let (app, epic_app, weak) = (Rc::clone(app), base.epic_app.clone(), dialog.downgrade());
+        repair.connect_clicked(move |button| {
+            if armed.get() {
+                app.epic_repair(&epic_app);
+                if let Some(dialog) = weak.upgrade() {
+                    dialog.close();
+                }
+            } else {
+                armed.set(true);
+                button.set_label("Click again to repair");
+            }
+        });
+        actions.append(&repair);
     }
     if editing && base.kind == GameKind::Windows && !base.exe.is_empty() {
         let run_exe = pill_button("Run exe on prefix", "glass-pill");
@@ -193,8 +211,11 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
                 error.set_text("Enter a name for the game.");
                 return;
             }
-            if !(base.needs_download() && exe_text.is_empty()) && !Path::new(&exe_text).is_file() {
-                error.set_text("Executable not found. Use the full path or press Browse.");
+            let exe_path = Path::new(&exe_text);
+            if !(base.needs_download() && exe_text.is_empty())
+                && (!exe_path.is_absolute() || !exe_path.is_file())
+            {
+                error.set_text("Executable not found. Use a full path or press Browse.");
                 return;
             }
             let kind = if windows.is_active() {
@@ -216,6 +237,12 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             game.extra = extra.text().trim().to_owned();
             game.cover = cover.text().trim().to_owned();
             game.background = background.text().trim().to_owned();
+            let art_inputs_changed = game.name != base.name
+                || (game.cover.is_empty() && !base.cover.is_empty())
+                || (game.background.is_empty() && !base.background.is_empty());
+            if art_inputs_changed {
+                game.art_checked = false;
+            }
             app.forget_texture(&game.cover);
             app.forget_texture(&game.background);
             app.upsert_game(game);

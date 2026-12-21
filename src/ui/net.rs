@@ -10,13 +10,15 @@ use crate::artwork;
 use crate::dlstore::{self, SavedDownload};
 use crate::epic::{self, EpicGame, GameUpdate, InstalledEpic, SaveMode, SaveSync, Update};
 use crate::model::{self, Game, GameKind};
+use crate::launcher;
 use crate::notify::{self, Notice};
+use crate::proton_dl;
 
 pub enum NetEvent {
     EpicStatus(Result<Option<String>, String>),
     EpicLogin(Result<Option<String>, String>),
     EpicLogout(Result<(), String>),
-    EpicLibrary(Result<Vec<EpicGame>, String>),
+    EpicLibrary(Result<(Vec<EpicGame>, Vec<InstalledEpic>), String>),
     EpicLaunchArgs {
         game_id: String,
         result: Result<Vec<String>, String>,
@@ -56,6 +58,8 @@ pub enum NetEvent {
         phase: SavePhase,
         result: Result<SaveSync, String>,
     },
+    ProtonInstallProgress(proton_dl::Progress),
+    ProtonInstallDone(Result<String, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +105,7 @@ pub struct Download {
     pub cancel_requested: bool,
     pub base_path: PathBuf,
     pub update: bool,
+    pub repair: bool,
 }
 
 impl Download {
@@ -109,6 +114,7 @@ impl Download {
         title: &str,
         base_path: PathBuf,
         update: bool,
+        repair: bool,
         saved_skip_mib: Option<f64>,
     ) -> Self {
         Self {
@@ -121,13 +127,14 @@ impl Download {
             speed: String::new(),
             size_mib: 0.0,
             skipped_mib: 0.0,
-            skip_base_mib: if update { saved_skip_mib } else { Some(0.0) },
+            skip_base_mib: if update || repair { saved_skip_mib } else { Some(0.0) },
             done_mib: 0.0,
             total_mib: 0.0,
             pid: None,
             cancel_requested: false,
             base_path,
             update,
+            repair,
         }
     }
 
@@ -171,10 +178,31 @@ fn fmt_mib(mib: f64) -> String {
     }
 }
 
+pub fn proton_progress_view(progress: &proton_dl::Progress) -> (String, Option<f64>) {
+    match progress {
+        proton_dl::Progress::Checking => {
+            ("Checking latest Proton Wineland release...".to_owned(), None)
+        }
+        proton_dl::Progress::Downloading { name, percent } => (
+            format!("Downloading {name}... {percent:.1}%"),
+            Some((*percent / 100.0).clamp(0.0, 1.0)),
+        ),
+        proton_dl::Progress::Verifying => ("Verifying SHA-512 checksum...".to_owned(), None),
+        proton_dl::Progress::Extracting => ("Extracting to ~/GGL/tools/...".to_owned(), None),
+    }
+}
+
 pub fn download_detail(dl: &Download) -> String {
     match &dl.status {
         DlStatus::Queued => "Waiting the queue".to_owned(),
         DlStatus::Running if dl.cancel_requested => "Stopping...".to_owned(),
+        DlStatus::Running if dl.run_percent <= 0.0 && dl.total_mib <= 0.0 && dl.speed.is_empty() => {
+            if dl.repair {
+                "Verifying files...".to_owned()
+            } else {
+                "Preparing...".to_owned()
+            }
+        }
         DlStatus::Running => {
             let mut parts = vec![format!("{:.1}%", dl.percent)];
             if dl.total_mib > 0.0 {
@@ -188,6 +216,7 @@ pub fn download_detail(dl: &Download) -> String {
             }
             parts.join(" · ")
         }
+        DlStatus::Done if dl.repair => "Verified, ready to play".to_owned(),
         DlStatus::Done if dl.update => "Updated, ready to play".to_owned(),
         DlStatus::Done => "Installed, ready to play".to_owned(),
         DlStatus::Failed(message) => format!("Failed: {message}"),
@@ -201,19 +230,25 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
 }
 
-fn release_old_install(app_name: &str, base: &Path) -> Result<(), String> {
-    let list = epic::installed().unwrap_or_default();
+fn prepare_install(app_name: &str, base: &Path) -> Result<bool, String> {
+    let list = epic::installed()?;
     let Some(old) = list.into_iter().find(|g| g.app_name == app_name) else {
-        return Ok(());
+        return Ok(false);
     };
     let already_there = old
         .install_path
         .parent()
         .is_some_and(|parent| same_dir(parent, base));
     if already_there {
-        return Ok(());
+        return Ok(true);
     }
-    epic::uninstall(app_name)
+    if old.install_path.exists() {
+        return Err(format!(
+            "Already installed at {}. Refresh your library to link it, or remove it before installing elsewhere.",
+            old.install_path.display()
+        ));
+    }
+    Ok(false)
 }
 
 fn path_text(path: PathBuf) -> String {
@@ -279,7 +314,7 @@ impl App {
             NetEvent::EpicLibrary(result) => {
                 self.set_epic_work("");
                 match result {
-                    Ok(games) => self.apply_epic_library(games),
+                    Ok((games, installed)) => self.apply_epic_library(games, installed),
                     Err(message) => {
                         self.toast(&message);
                         self.refresh_epic_views();
@@ -411,12 +446,92 @@ impl App {
                 phase,
                 result,
             } => self.apply_save_sync(&game_id, &title, phase, result),
+            NetEvent::ProtonInstallProgress(progress) => self.apply_proton_progress(progress),
+            NetEvent::ProtonInstallDone(result) => self.apply_proton_done(result),
         }
     }
 
     pub fn notify(&self, id: &str, notice: &Notice) {
         if let Some(app) = self.window.application() {
             notify::send(&app, id, notice);
+        }
+    }
+
+    pub fn install_proton_wineland(self: &Rc<Self>) {
+        if self.proton_dl_status.borrow().is_some() {
+            return;
+        }
+        *self.proton_dl_status.borrow_mut() = Some(proton_dl::Progress::Checking);
+        self.rebuild_settings();
+        let net = self.net.clone();
+        std::thread::spawn(move || {
+            let result = proton_dl::install_latest_wineland(|progress| {
+                let _ = net.send_blocking(NetEvent::ProtonInstallProgress(progress));
+            });
+            let _ = net.send_blocking(NetEvent::ProtonInstallDone(result));
+        });
+    }
+
+    fn apply_proton_progress(self: &Rc<Self>, progress: proton_dl::Progress) {
+        let (text, fraction) = proton_progress_view(&progress);
+        *self.proton_dl_status.borrow_mut() = Some(progress);
+        if let Some((bar, label)) = self.proton_dl_widgets.borrow().as_ref() {
+            label.set_text(&text);
+            match fraction {
+                Some(f) => bar.set_fraction(f),
+                None => bar.pulse(),
+            }
+        }
+        if self.pending_launch.borrow().is_some() {
+            self.update_info();
+        }
+    }
+
+    fn apply_proton_done(self: &Rc<Self>, result: Result<String, String>) {
+        *self.proton_dl_status.borrow_mut() = None;
+        *self.proton_dl_widgets.borrow_mut() = None;
+        let pending = self.pending_launch.borrow_mut().take();
+        match result {
+            Ok(folder_name) => {
+                let protons = launcher::find_protons();
+                let found_name = protons
+                    .iter()
+                    .find(|p| p.name == folder_name)
+                    .map(|p| p.name.clone());
+                *self.protons.borrow_mut() = protons;
+                let mut selected_default = false;
+                if let Some(name) = found_name {
+                    let mut st = self.state.borrow_mut();
+                    if st.config.settings.default_proton.is_empty() {
+                        st.config.settings.default_proton = name;
+                        selected_default = true;
+                    }
+                }
+                if selected_default {
+                    self.save_config();
+                }
+                self.rebuild_settings();
+                if let Some(game_id) = pending {
+                    if !self.protons.borrow().is_empty() {
+                        self.toast(&format!("Installed {folder_name}. Starting game..."));
+                        self.play(&game_id);
+                    } else {
+                        self.update_info();
+                        self.toast(&format!(
+                            "Installed {folder_name}, but no Proton binary was found in ~/GGL/tools/."
+                        ));
+                    }
+                } else {
+                    self.toast(&format!("Installed {folder_name}."));
+                }
+            }
+            Err(err) => {
+                self.rebuild_settings();
+                if pending.is_some() {
+                    self.update_info();
+                }
+                self.toast(&err);
+            }
         }
     }
 
@@ -447,14 +562,15 @@ impl App {
     }
 
     fn forget_uninstalled_epic(self: &Rc<Self>) {
-        let changed = {
+        let (changed, save_err) = {
             let mut st = self.state.borrow_mut();
             let changed = st.library.drop_uninstalled_epic();
-            if changed {
-                let _ = st.library.save();
-            }
-            changed
+            let save_err = if changed { st.library.save().err() } else { None };
+            (changed, save_err)
         };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
+        }
         if changed {
             self.refresh_shelf();
         }
@@ -513,26 +629,53 @@ impl App {
         self.set_epic_work("Syncing your Epic library...");
         let net = self.net.clone();
         std::thread::spawn(move || {
-            let _ = net.send_blocking(NetEvent::EpicLibrary(epic::library()));
+            let result = epic::library().map(|games| (games, epic::installed().unwrap_or_default()));
+            let _ = net.send_blocking(NetEvent::EpicLibrary(result));
         });
     }
 
-    fn apply_epic_library(self: &Rc<Self>, games: Vec<EpicGame>) {
+    fn apply_epic_library(self: &Rc<Self>, games: Vec<EpicGame>, installed: Vec<InstalledEpic>) {
         let owned: Vec<(String, String)> = games
             .iter()
             .map(|g| (g.app_name.clone(), g.title.clone()))
             .collect();
         *self.epic_library.borrow_mut() = games;
-        let added = {
+        let (added, linked, save_err) = {
             let mut st = self.state.borrow_mut();
             let added = st.library.sync_epic(&owned);
-            let _ = st.library.save();
-            added
+            let mut linked = 0usize;
+            for item in &installed {
+                if let Some(game) = st
+                    .library
+                    .games
+                    .iter_mut()
+                    .find(|g| g.epic_app == item.app_name)
+                {
+                    let needs_link = game.exe.is_empty()
+                        || (!Path::new(&game.exe).is_file() && item.exe.is_file());
+                    if needs_link {
+                        game.exe = path_text(item.exe.clone());
+                        linked += 1;
+                    }
+                }
+            }
+            let save_err = st.library.save().err();
+            (added, linked, save_err)
         };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
+        }
         self.refresh_shelf();
         self.refresh_epic_views();
-        if !added.is_empty() {
+        if !added.is_empty() && linked > 0 {
+            self.toast(&format!(
+                "{} Epic games added, {linked} already installed linked.",
+                added.len()
+            ));
+        } else if !added.is_empty() {
             self.toast(&format!("{} Epic games added to your library.", added.len()));
+        } else if linked > 0 {
+            self.toast(&format!("{linked} installed Epic game(s) linked."));
         }
         self.autofill_missing_artwork();
         self.check_epic_updates(false);
@@ -543,17 +686,37 @@ impl App {
     }
 
     pub fn epic_install_to(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf) {
-        self.queue_download(app_name, title, base, false);
+        self.queue_download(app_name, title, base, false, false);
     }
 
-    pub fn queue_download(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf, update: bool) {
-        if self.enqueue_download(app_name, title, base, update) {
-            let verb = if update { "Updating" } else { "Downloading" };
+    pub fn queue_download(
+        self: &Rc<Self>,
+        app_name: &str,
+        title: &str,
+        base: PathBuf,
+        update: bool,
+        repair: bool,
+    ) {
+        if self.enqueue_download(app_name, title, base, update, repair) {
+            let verb = if repair {
+                "Repairing"
+            } else if update {
+                "Updating"
+            } else {
+                "Downloading"
+            };
             self.toast(&format!("{verb} {title}..."));
         }
     }
 
-    fn enqueue_download(self: &Rc<Self>, app_name: &str, title: &str, base: PathBuf, update: bool) -> bool {
+    fn enqueue_download(
+        self: &Rc<Self>,
+        app_name: &str,
+        title: &str,
+        base: PathBuf,
+        update: bool,
+        repair: bool,
+    ) -> bool {
         {
             let downloads = self.downloads.borrow();
             if downloads.iter().any(|d| d.app_name == app_name && d.is_active()) {
@@ -567,6 +730,7 @@ impl App {
             title: title.to_owned(),
             base_path: base.clone(),
             update,
+            repair,
             skip_mib: None,
             active: true,
         };
@@ -581,18 +745,20 @@ impl App {
         {
             let mut downloads = self.downloads.borrow_mut();
             downloads.retain(|d| d.app_name != app_name);
-            downloads.push(Download::new(app_name, title, base, update, saved_skip));
+            downloads.push(Download::new(app_name, title, base, update, repair, saved_skip));
         }
         self.after_download_change();
         self.start_next_download();
         true
     }
 
-    fn persist_downloads(&self, change: impl FnOnce(&mut Vec<SavedDownload>)) {
-        let _ = dlstore::edit(&model::downloads_path(), change);
+    fn persist_downloads(self: &Rc<Self>, change: impl FnOnce(&mut Vec<SavedDownload>)) {
+        if let Err(err) = dlstore::edit(&model::downloads_path(), change) {
+            self.toast(&format!("Could not save download queue: {err}"));
+        }
     }
 
-    fn forget_saved_download(&self, app_name: &str) {
+    fn forget_saved_download(self: &Rc<Self>, app_name: &str) {
         self.persist_downloads(|list| dlstore::remove(list, app_name));
     }
 
@@ -615,7 +781,7 @@ impl App {
                 continue;
             }
             let title = item.title.clone();
-            if self.enqueue_download(&item.app_name, &item.title, item.base_path, item.update) {
+            if self.enqueue_download(&item.app_name, &item.title, item.base_path, item.update, item.repair) {
                 resumed.push(title);
             }
         }
@@ -648,7 +814,22 @@ impl App {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => self.state.borrow().config.settings.install_root(),
         };
-        self.queue_download(app_name, &title, base, true);
+        self.queue_download(app_name, &title, base, true, false);
+    }
+
+    pub fn epic_repair(self: &Rc<Self>, app_name: &str) {
+        let (id, title) = {
+            let st = self.state.borrow();
+            match st.library.games.iter().find(|g| g.epic_app == app_name) {
+                Some(game) => (game.id.clone(), game.name.clone()),
+                None => (String::new(), app_name.to_owned()),
+            }
+        };
+        if self.state.borrow().running.contains(&id) {
+            self.toast(&format!("Close {title} before repairing"));
+            return;
+        }
+        self.queue_download(app_name, &title, PathBuf::new(), false, true);
     }
 
     pub fn update_selected(self: &Rc<Self>) {
@@ -893,7 +1074,7 @@ impl App {
     }
 
     fn start_next_download(self: &Rc<Self>) {
-        let (app_name, base, update) = {
+        let (app_name, base, update, repair) = {
             let mut downloads = self.downloads.borrow_mut();
             if downloads.iter().any(|d| d.status == DlStatus::Running) {
                 return;
@@ -902,26 +1083,31 @@ impl App {
                 return;
             };
             next.status = DlStatus::Running;
-            (next.app_name.clone(), next.base_path.clone(), next.update)
+            (next.app_name.clone(), next.base_path.clone(), next.update, next.repair)
         };
         self.after_download_change();
 
         let net = self.net.clone();
         std::thread::spawn(move || {
-            let prepared = std::fs::create_dir_all(&base)
-                .map_err(|e| format!("Could not use {}: {e}", base.display()))
-                .and_then(|()| {
-                    if update {
-                        Ok(())
-                    } else {
-                        release_old_install(&app_name, &base)
-                    }
-                });
+            let prepared = if repair {
+                Ok(true)
+            } else {
+                std::fs::create_dir_all(&base)
+                    .map_err(|e| format!("Could not use {}: {e}", base.display()))
+                    .and_then(|()| {
+                        if update {
+                            Ok(false)
+                        } else {
+                            prepare_install(&app_name, &base)
+                        }
+                    })
+            };
             let result = match prepared {
-                Ok(()) => epic::install(
+                Ok(repair) => epic::install(
                     &app_name,
                     &base,
                     update,
+                    repair,
                     |pid| {
                         let _ = net.send_blocking(NetEvent::DownloadStarted {
                             app_name: app_name.clone(),
@@ -955,7 +1141,7 @@ impl App {
 
     fn set_epic_exe(self: &Rc<Self>, app_name: &str, installed: &InstalledEpic) {
         let exe = installed.exe.to_string_lossy().into_owned();
-        let title = {
+        let (title, save_err) = {
             let mut st = self.state.borrow_mut();
             let linked = match st.library.games.iter_mut().find(|g| g.epic_app == app_name) {
                 Some(game) => {
@@ -974,7 +1160,7 @@ impl App {
                     ..Default::default()
                 });
             }
-            let _ = st.library.save();
+            let save_err = st.library.save().err();
             let name = st
                 .library
                 .games
@@ -982,8 +1168,11 @@ impl App {
                 .find(|g| g.epic_app == app_name)
                 .map(|g| g.name.clone())
                 .unwrap_or_default();
-            name
+            (name, save_err)
         };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
+        }
         if !std::path::Path::new(&exe).is_file() {
             self.toast(&format!("{title} is installed, but the executable was not found."));
         } else {
@@ -1075,7 +1264,7 @@ impl App {
     ) {
         self.art_inflight.borrow_mut().remove(id);
         let mut stale = Vec::new();
-        let changed = {
+        let (changed, save_err) = {
             let mut st = self.state.borrow_mut();
             let Some(game) = st.library.games.iter_mut().find(|g| g.id == id) else {
                 return;
@@ -1099,11 +1288,12 @@ impl App {
                 game.art_checked = true;
                 changed = true;
             }
-            if changed {
-                let _ = st.library.save();
-            }
-            changed
+            let save_err = if changed { st.library.save().err() } else { None };
+            (changed, save_err)
         };
+        if let Some(err) = save_err {
+            self.toast(&format!("Could not save library: {err}"));
+        }
         if changed {
             for path in &stale {
                 self.forget_texture(path);
@@ -1147,7 +1337,7 @@ mod tests {
     use super::*;
 
     fn job(update: bool, saved_skip: Option<f64>) -> Download {
-        Download::new("Kinglet", "Kinglet", PathBuf::from("/games"), update, saved_skip)
+        Download::new("Kinglet", "Kinglet", PathBuf::from("/games"), update, false, saved_skip)
     }
 
     #[test]
@@ -1207,6 +1397,24 @@ mod tests {
         dl.skipped_mib = 900.0;
         dl.refresh_progress();
         assert_eq!(dl.percent, 0.0);
+    }
+
+    #[test]
+    fn a_repair_job_only_counts_the_corrupt_or_missing_files() {
+        let mut dl = Download::new("Kinglet", "Kinglet", PathBuf::new(), false, true, None);
+        assert_eq!(dl.skip_base_mib, None);
+        dl.status = DlStatus::Running;
+        assert_eq!(download_detail(&dl), "Verifying files...");
+        dl.size_mib = 1000.0;
+        dl.skipped_mib = 950.0;
+        dl.refresh_progress();
+        assert_eq!(dl.percent, 0.0);
+        dl.skip_base_mib = Some(950.0);
+        dl.run_percent = 50.0;
+        dl.refresh_progress();
+        assert!((dl.percent - 50.0).abs() < 1e-9);
+        assert!((dl.done_mib - 25.0).abs() < 1e-9);
+        assert!((dl.total_mib - 50.0).abs() < 1e-9);
     }
 
     #[test]

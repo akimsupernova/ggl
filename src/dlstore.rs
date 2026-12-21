@@ -10,6 +10,7 @@ pub struct SavedDownload {
     pub title: String,
     pub base_path: PathBuf,
     pub update: bool,
+    pub repair: bool,
     pub skip_mib: Option<f64>,
     pub active: bool,
 }
@@ -61,7 +62,7 @@ pub fn edit(path: &Path, change: impl FnOnce(&mut Vec<SavedDownload>)) -> io::Re
 pub fn upsert(list: &mut Vec<SavedDownload>, mut entry: SavedDownload) {
     match list.iter_mut().find(|d| d.app_name == entry.app_name) {
         Some(slot) => {
-            let same_job = slot.base_path == entry.base_path && slot.update == entry.update;
+            let same_job = slot.base_path == entry.base_path && slot.update == entry.update && slot.repair == entry.repair;
             if entry.skip_mib.is_none() && same_job {
                 entry.skip_mib = slot.skip_mib;
             }
@@ -97,6 +98,7 @@ mod tests {
             title: format!("Title of {app}"),
             base_path: PathBuf::from("/games"),
             update: false,
+            repair: false,
             skip_mib: None,
             active,
         }

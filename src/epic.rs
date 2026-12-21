@@ -587,6 +587,24 @@ fn detach(command: &mut Command) -> &mut Command {
     command.process_group(0)
 }
 
+fn read_record(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    let mut total = 0;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(total);
+        }
+        let found = available.iter().position(|&b| b == b'\n' || b == b'\r');
+        let take = found.map_or(available.len(), |i| i + 1);
+        buf.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        total += take;
+        if found.is_some() {
+            return Ok(total);
+        }
+    }
+}
+
 fn install_failure(line: &str) -> Option<&'static str> {
     if line.contains("Failed to acquire installed data lock") {
         Some(LOCK_MESSAGE)
@@ -603,6 +621,7 @@ pub fn install(
     app_name: &str,
     base_path: &Path,
     update: bool,
+    repair: bool,
     on_start: impl FnOnce(u32),
     mut on_update: impl FnMut(Update),
 ) -> Result<(), String> {
@@ -614,7 +633,12 @@ pub fn install(
     if update {
         command.arg("--update-only");
     } else {
-        command.arg("--base-path").arg(base_path);
+        if !base_path.as_os_str().is_empty() {
+            command.arg("--base-path").arg(base_path);
+        }
+        if repair {
+            command.arg("--repair");
+        }
     }
     command
         .args(["--skip-dlcs", "--skip-sdl", "-y"])
@@ -641,7 +665,7 @@ pub fn install(
         let mut raw = Vec::new();
         loop {
             raw.clear();
-            match reader.read_until(b'\n', &mut raw) {
+            match read_record(&mut reader, &mut raw) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }

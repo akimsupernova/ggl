@@ -5,6 +5,7 @@ mod epic;
 mod launcher;
 mod model;
 mod notify;
+mod proton_dl;
 mod tray;
 mod ui;
 

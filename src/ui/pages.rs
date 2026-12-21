@@ -7,10 +7,12 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::widgets::{avatar_widget, clear, cover_widget, framed, glass_entry, icon_pill_button, pick_file, pick_folder, pill_button, text_label};
+use super::net::proton_progress_view;
 use super::App;
 use crate::clean;
 use crate::launcher;
 use crate::model;
+use crate::proton_dl;
 
 const SUPPORT_PATREON: &str = "https://patreon.com/powdurst";
 const SUPPORT_KOFI: &str = "https://ko-fi.com/akimpng";
@@ -214,6 +216,7 @@ impl App {
 
     pub fn rebuild_settings(self: &Rc<Self>) {
         let page = &self.w.settings_box;
+        *self.proton_dl_widgets.borrow_mut() = None;
         clear(page);
         page.append(&text_label("Settings", "section-title"));
         page.append(&text_label("DEFAULT PROTON", "field-label"));
@@ -261,6 +264,48 @@ impl App {
                 "No Proton version was found on your system",
                 "muted",
             ));
+        }
+
+        let proton_dl_state = self.proton_dl_status.borrow().clone();
+        let install_proton_btn = pill_button("Install Proton Wineland", "glass-pill");
+        install_proton_btn.set_sensitive(proton_dl_state.is_none());
+        let app = Rc::clone(self);
+        install_proton_btn.connect_clicked(move |_| {
+            app.install_proton_wineland();
+        });
+        let arch_hint = if proton_dl::supports_x86_64_v3() {
+            "Latest x86_64_v3 build → ~/GGL/tools/"
+        } else {
+            "Latest x86_64 build → ~/GGL/tools/"
+        };
+        let hint_label = text_label(arch_hint, "muted");
+        hint_label.set_valign(gtk::Align::Center);
+        hint_label.set_wrap(true);
+        hint_label.set_hexpand(true);
+        let install_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        install_row.set_margin_top(2);
+        install_row.append(&install_proton_btn);
+        install_row.append(&hint_label);
+        page.append(&install_row);
+
+        if let Some(progress) = proton_dl_state {
+            let (status_text, fraction) = proton_progress_view(&progress);
+            let bar = gtk::ProgressBar::builder()
+                .fraction(fraction.unwrap_or(0.0))
+                .hexpand(true)
+                .css_classes(["glass-bar"])
+                .build();
+            if fraction.is_none() {
+                bar.pulse();
+            }
+            let status_label = text_label(&status_text, "muted");
+            status_label.set_xalign(0.0);
+            let progress_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            progress_box.set_margin_top(2);
+            progress_box.append(&status_label);
+            progress_box.append(&bar);
+            page.append(&progress_box);
+            *self.proton_dl_widgets.borrow_mut() = Some((bar, status_label));
         }
 
         let switch = gtk::Switch::builder()
@@ -406,14 +451,17 @@ impl App {
 
             armed.set(false);
             button.set_label("Clear history");
-            {
+            let save_err = {
                 let mut st = app.state.borrow_mut();
                 st.library.clear_history();
-                let _ = st.library.save();
-            }
+                st.library.save().err()
+            };
             app.rebuild_recent();
             app.rebuild_profile();
-            app.toast("History cleared.");
+            match save_err {
+                Some(err) => app.toast(&format!("Could not save library: {err}")),
+                None => app.toast("History cleared."),
+            }
         });
         button
     }

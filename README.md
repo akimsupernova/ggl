@@ -32,7 +32,7 @@ It runs Windows games through Proton and native Linux games directly.
   `WINEDLLOVERRIDES="dinput8=n,b" gamemoderun`
 - Playtime, launch counter and game history
 - Custom profile: display name, title badge and profile picture
-- Epic Games support through Legendary
+- Epic Games support through Legendary (install, update, verify/repair game files, and cloud save sync)
 
 ## Privacy
 
@@ -55,8 +55,8 @@ The launcher only talks to the network when you use a feature that needs it:
 - **Epic Games** (optional): login, library sync and downloads are handled by
   [Legendary](https://github.com/legendary-gl/legendary), which talks to Epic directly.
   The launcher does not see or store your Epic password.
-- **Artwork lookup** (optional): cover and background images are fetched from the Steam store with
-  `curl`. You can switch this off in Settings.
+- **Artwork lookup** (optional, off by default): cover and background images can be fetched from
+  the Steam store with `curl` when you enable it in Settings.
 
 ## Dependencies
 
@@ -118,7 +118,7 @@ For the best Proton compatibility, use a Linux filesystem such as ext4, btrfs or
 > before you press Uninstall.
 
 This applies to Epic games only. Games you added manually are never deleted from disk: removing
-one only deletes its Proton prefix and its entry in the library.
+one only deletes its Proton prefix, cached artwork and its entry in the library.
 
 ## Keys
 
@@ -142,8 +142,8 @@ run as a prefix before the game (or before Proton for Windows games).
 - Library and history: `~/.local/share/glassveil-games-launcher/library.json`
 - Wine prefixes: `~/GGL/prefixes/`
 - Epic game installs: (default `~/GGL/games/`)
-- Downloaded artwork: `~/.cache/ggl/artworks/`
-- Game logs: `~/.local/share/glassveil-games-launcher/logs/`
+- Downloaded artwork: `~/GGL/artworks/`
+- Game logs: `~/GGL/logs/`
 - Proton: drop the extracted folder (for example `proton-wineland-11.0-20261202`) into
   `~/GGL/tools/`
 - Proton is also detected in Steam's `compatibilitytools.d` and `steamapps/common`

@@ -111,6 +111,13 @@ label {
   text-shadow: none;
 }
 
+.tile-compact .tile-badge {
+  margin: 7px;
+  padding: 4px 7px 3px 7px;
+  font-size: 8px;
+  line-height: 1.25;
+}
+
 .tone-0 { background-image: linear-gradient(135deg, #5b86d6, #3a2f8f); }
 .tone-1 { background-image: linear-gradient(135deg, #d6728a, #6a2f8f); }
 .tone-2 { background-image: linear-gradient(135deg, #4cc2a8, #1f4f8f); }

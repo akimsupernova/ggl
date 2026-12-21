@@ -124,11 +124,16 @@ impl App {
             .valign(gtk::Align::Center)
             .build();
         info.append(&title);
-        if dl.is_active() {
+        if dl.status == DlStatus::Running {
             info.append(&bar);
         }
         info.append(&detail);
-        let location = text_label(&format!("Install folder: {}", dl.base_path.display()), "muted");
+        let location_text = if dl.base_path.as_os_str().is_empty() {
+            "Verifying installed game files".to_owned()
+        } else {
+            format!("Install folder: {}", dl.base_path.display())
+        };
+        let location = text_label(&location_text, "muted");
         location.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         location.set_xalign(0.0);
         info.append(&location);
@@ -154,8 +159,8 @@ impl App {
             DlStatus::Failed(_) => {
                 let retry = pill_button("Retry", "launch-pill");
                 let (app, name, title) = (Rc::clone(self), dl.app_name.clone(), dl.title.clone());
-                let (base, update) = (dl.base_path.clone(), dl.update);
-                retry.connect_clicked(move |_| app.queue_download(&name, &title, base.clone(), update));
+                let (base, update, repair) = (dl.base_path.clone(), dl.update, dl.repair);
+                retry.connect_clicked(move |_| app.queue_download(&name, &title, base.clone(), update, repair));
                 actions.append(&retry);
                 actions.append(&dismiss(self, &dl.app_name));
             }

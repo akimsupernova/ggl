@@ -39,6 +39,10 @@ pub fn legacy_prefix_root() -> PathBuf {
 }
 
 pub fn artwork_dir() -> PathBuf {
+    glib::home_dir().join("GGL").join("artworks")
+}
+
+pub fn legacy_cache_artwork_dir() -> PathBuf {
     glib::user_cache_dir().join("ggl").join("artworks")
 }
 
@@ -198,7 +202,10 @@ impl Library {
     }
 
     pub fn migrate_artwork(&mut self) -> bool {
-        self.migrate_artwork_between(&legacy_artwork_dir(), &artwork_dir())
+        let target = artwork_dir();
+        let mut changed = self.migrate_artwork_between(&legacy_artwork_dir(), &target);
+        changed |= self.migrate_artwork_between(&legacy_cache_artwork_dir(), &target);
+        changed
     }
 
     fn migrate_artwork_between(&mut self, old: &Path, new: &Path) -> bool {
@@ -337,14 +344,31 @@ impl Default for Profile {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub default_proton: String,
     pub fullscreen: bool,
+    #[serde(default = "default_true")]
     pub artwork_off: bool,
     pub install_dir: String,
     pub epic_cloud_saves: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            default_proton: String::new(),
+            fullscreen: false,
+            artwork_off: true,
+            install_dir: String::new(),
+            epic_cloud_saves: false,
+        }
+    }
 }
 
 impl Settings {
@@ -575,5 +599,14 @@ mod tests {
     fn old_files_with_missing_fields_still_load() {
         let lib: Library = serde_json::from_str(r#"{"games":[{"id":"x","name":"N"}]}"#).unwrap();
         assert_eq!(lib.games[0].kind, GameKind::Windows);
+    }
+
+    #[test]
+    fn artwork_fetch_defaults_to_off() {
+        assert!(Settings::default().artwork_off);
+        let parsed: Settings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.artwork_off);
+        let enabled: Settings = serde_json::from_str(r#"{"artwork_off": false}"#).unwrap();
+        assert!(!enabled.artwork_off);
     }
 }
