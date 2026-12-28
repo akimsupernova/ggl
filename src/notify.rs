@@ -7,25 +7,17 @@ use gtk::prelude::*;
 const MAX_REASON: usize = 120;
 const STARTUP_SECS: u64 = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
-    Info,
-    Error,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
     pub body: String,
-    pub level: Level,
 }
 
 impl Notice {
-    fn new(title: &str, body: String, level: Level) -> Self {
+    fn new(title: &str, body: String) -> Self {
         Self {
             title: title.to_owned(),
             body,
-            level,
         }
     }
 }
@@ -33,10 +25,7 @@ impl Notice {
 pub fn send(app: &gtk::Application, id: &str, notice: &Notice) {
     let notification = gio::Notification::new(&notice.title);
     notification.set_body(Some(&notice.body));
-    notification.set_priority(match notice.level {
-        Level::Info => gio::NotificationPriority::Normal,
-        Level::Error => gio::NotificationPriority::High,
-    });
+    notification.set_priority(gio::NotificationPriority::High);
     app.send_notification(Some(id), &notification);
 }
 
@@ -48,72 +37,27 @@ fn clip(text: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
-fn disk_sizes(text: &str) -> Option<(String, String)> {
-    let (left, right) = text.split_once(" < ")?;
-    let free = left.trim_end().strip_suffix("GiB")?.trim_end().rsplit(' ').next()?;
-    let need = right.trim_start().split(' ').next()?;
-    free.parse::<f64>().ok()?;
-    need.parse::<f64>().ok()?;
-    Some((free.to_owned(), need.to_owned()))
-}
-
 pub fn describe_error(message: &str) -> String {
-    let text = message
-        .trim()
-        .trim_start_matches(|c: char| c == '-' || c.is_whitespace());
+    let text = message.trim();
     let lower = text.to_lowercase();
-    if lower.contains("disk space") {
-        return match disk_sizes(text) {
-            Some((free, need)) => {
-                format!("Insufficient disk space. {free} GiB free, {need} GiB required.")
-            }
-            None => "Insufficient disk space.".to_owned(),
-        };
-    }
     if lower.contains("no space left") {
         return "Insufficient disk space.".to_owned();
     }
-    if lower.contains("no write access") || lower.contains("permission denied") {
-        return "No write access to the install folder.".to_owned();
-    }
-    if lower.contains("make sure all necessary mounts") {
-        return "Install folder unavailable.".to_owned();
-    }
-    if lower.starts_with("legendary is not installed") {
-        return "Legendary is not installed.".to_owned();
-    }
-    if lower.contains("login failed")
-        || lower.contains("not logged in")
-        || lower.contains("no saved credentials")
-    {
-        return "Epic login required.".to_owned();
-    }
-    let network = ["connection", "timed out", "timeout", "network", "resolve"];
-    if network.iter().any(|word| lower.contains(word)) {
-        return "Network error. Check the connection.".to_owned();
+    if lower.contains("permission denied") {
+        return "Permission denied.".to_owned();
     }
     clip(text)
 }
 
-pub fn download_done(game: &str, update: bool) -> Notice {
-    if update {
-        Notice::new("Update complete", format!("{game} is up to date."), Level::Info)
-    } else {
-        Notice::new("Download complete", format!("{game} is ready to play."), Level::Info)
-    }
-}
-
-pub fn download_failed(game: &str, update: bool, message: &str) -> Notice {
-    let title = if update { "Update failed" } else { "Download failed" };
-    Notice::new(title, format!("{game}: {}", describe_error(message)), Level::Error)
+pub fn data_damaged(label: &str, backup: &str) -> Notice {
+    Notice::new(
+        "Damaged file",
+        format!("{label} file was damaged and has been reset. Backup: {backup}"),
+    )
 }
 
 pub fn launch_failed(game: &str, message: &str) -> Notice {
-    Notice::new("Launch failed", format!("{game}: {}", describe_error(message)), Level::Error)
-}
-
-pub fn save_failed(game: &str, message: &str) -> Notice {
-    Notice::new("Cloud save failed", format!("{game}: {}", describe_error(message)), Level::Error)
+    Notice::new("Launch failed", format!("{game}: {}", describe_error(message)))
 }
 
 pub fn exit_notice(
@@ -129,15 +73,14 @@ pub fn exit_notice(
     if secs < STARTUP_SECS {
         return Some(Notice::new(
             "Launch failed",
-            format!("{game} closed on startup. Log: {log}"),
-            Level::Error,
+            format!("{game} closed on startup. Log: {log}")
         ));
     }
     let body = match code {
         Some(code) => format!("{game} exited with code {code}. Log: {log}"),
         None => format!("{game} was terminated. Log: {log}"),
     };
-    Some(Notice::new("Game closed unexpectedly", body, Level::Error))
+    Some(Notice::new("Game closed unexpectedly", body))
 }
 
 pub fn short_path(path: &Path, home: &Path) -> String {
@@ -153,47 +96,14 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn explains_a_full_disk_with_the_sizes() {
-        let line = "- Not enough available disk space! 2.10 GiB < 18.20 GiB";
-        assert_eq!(
-            describe_error(line),
-            "Insufficient disk space. 2.10 GiB free, 18.20 GiB required."
-        );
-        assert_eq!(
-            describe_error("Not enough available disk space!"),
-            "Insufficient disk space."
-        );
-        assert_eq!(
-            describe_error("Could not use /games: No space left on device (os error 28)"),
-            "Insufficient disk space."
-        );
-    }
-
-    #[test]
     fn explains_common_failures_briefly() {
         assert_eq!(
-            describe_error("No write access to \"/mnt/games\""),
-            "No write access to the install folder."
+            describe_error("Cannot create Wine prefix: No space left on device (os error 28)"),
+            "Insufficient disk space."
         );
         assert_eq!(
-            describe_error("Could not use /x: Permission denied (os error 13)"),
-            "No write access to the install folder."
-        );
-        assert_eq!(
-            describe_error("Install path \"/g\" does not exist, make sure all necessary mounts are available."),
-            "Install folder unavailable."
-        );
-        assert_eq!(
-            describe_error("Legendary is not installed. Install the legendary package to use Epic Games."),
-            "Legendary is not installed."
-        );
-        assert_eq!(
-            describe_error("Login failed! Cannot continue with download process."),
-            "Epic login required."
-        );
-        assert_eq!(
-            describe_error("HTTPSConnectionPool: Max retries exceeded, Connection reset"),
-            "Network error. Check the connection."
+            describe_error("Failed to start: Permission denied (os error 13)"),
+            "Permission denied."
         );
     }
 
@@ -204,22 +114,6 @@ mod tests {
         let text = describe_error(&long);
         assert_eq!(text.chars().count(), MAX_REASON + 1);
         assert!(text.ends_with('…'));
-    }
-
-    #[test]
-    fn download_notices_use_short_corporate_wording() {
-        assert_eq!(
-            download_failed("Hades", false, "- Not enough available disk space! 1.00 GiB < 9.00 GiB"),
-            Notice {
-                title: "Download failed".into(),
-                body: "Hades: Insufficient disk space. 1.00 GiB free, 9.00 GiB required.".into(),
-                level: Level::Error,
-            }
-        );
-        assert_eq!(download_failed("Hades", true, "x").title, "Update failed");
-        assert_eq!(download_done("Hades", false).title, "Download complete");
-        assert_eq!(download_done("Hades", true).body, "Hades is up to date.");
-        assert_eq!(download_done("Hades", true).level, Level::Info);
     }
 
     #[test]

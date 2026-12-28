@@ -1,7 +1,8 @@
 [package]
 name = "glassveil-games-launcher"
 version = "0.2.10"
-edition = "2021"
+edition = "2024"
+rust-version = "1.88"
 description = "Game launcher for Proton and native Linux games"
 license = "Apache-2.0"
 

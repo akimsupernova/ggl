@@ -105,10 +105,10 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             pick_file(&dialog, "Select the game executable", false, move |path| {
                 exe.set_text(&path);
                 let file = Path::new(&path);
-                if name.text().trim().is_empty() {
-                    if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
-                        name.set_text(stem);
-                    }
+                if name.text().trim().is_empty()
+                    && let Some(stem) = file.file_stem().and_then(|s| s.to_str())
+                {
+                    name.set_text(stem);
                 }
                 let is_windows = file
                     .extension()
@@ -137,13 +137,10 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     let cancel = pill_button("Cancel", "glass-pill");
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     actions.set_margin_top(-6);
-    if editing && !base.needs_download() {
-        let initial_label = if base.is_epic() { "Uninstall" } else { "Remove" };
-        let delete = pill_button(initial_label, "danger-pill");
+    if editing {
+        let delete = pill_button("Remove", "danger-pill");
         let armed = Rc::new(Cell::new(false));
-        let confirm_label = if base.is_epic() {
-            "Press again to uninstall"
-        } else if base.kind == GameKind::Windows {
+        let confirm_label = if base.kind == GameKind::Windows {
             "Remove entry and prefix?"
         } else {
             "Click again to confirm"
@@ -161,23 +158,6 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             }
         });
         actions.append(&delete);
-    }
-    if editing && base.is_epic() && !base.needs_download() {
-        let repair = pill_button("Repair game files", "glass-pill");
-        let armed = Rc::new(Cell::new(false));
-        let (app, epic_app, weak) = (Rc::clone(app), base.epic_app.clone(), dialog.downgrade());
-        repair.connect_clicked(move |button| {
-            if armed.get() {
-                app.epic_repair(&epic_app);
-                if let Some(dialog) = weak.upgrade() {
-                    dialog.close();
-                }
-            } else {
-                armed.set(true);
-                button.set_label("Click again to repair");
-            }
-        });
-        actions.append(&repair);
     }
     if editing && base.kind == GameKind::Windows && !base.exe.is_empty() {
         let run_exe = pill_button("Run exe on prefix", "glass-pill");
@@ -212,9 +192,7 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
                 return;
             }
             let exe_path = Path::new(&exe_text);
-            if !(base.needs_download() && exe_text.is_empty())
-                && (!exe_path.is_absolute() || !exe_path.is_file())
-            {
+            if !exe_path.is_absolute() || !exe_path.is_file() {
                 error.set_text("Executable not found. Use a full path or press Browse.");
                 return;
             }
@@ -298,7 +276,7 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     {
         let (app, cover, background, error) =
             (Rc::clone(app), cover.clone(), background.clone(), error.clone());
-        let (name, id, epic_app) = (name.clone(), base.id.clone(), base.epic_app.clone());
+        let (name, id) = (name.clone(), base.id.clone());
         autofill.connect_clicked(move |button| {
             let name_text = name.text().trim().to_owned();
             if name_text.is_empty() {
@@ -315,18 +293,6 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             button.set_sensitive(false);
             button.set_label("Searching...");
 
-            let urls = {
-                let library = app.epic_library.borrow();
-                let epic = library
-                    .iter()
-                    .find(|e| !epic_app.is_empty() && e.app_name == epic_app);
-                let urls = (
-                    epic.map(|e| e.cover_urls.clone()).unwrap_or_default(),
-                    epic.map(|e| e.background_urls.clone()).unwrap_or_default(),
-                );
-                urls
-            };
-            let (cover_urls, background_urls) = urls;
             let (tx, rx) = async_channel::bounded(1);
             let job_id = id.clone();
             std::thread::spawn(move || {
@@ -335,8 +301,6 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
                     name: &name_text,
                     want_cover,
                     want_background,
-                    cover_urls: &cover_urls,
-                    background_urls: &background_urls,
                 });
                 let _ = tx.send_blocking(art);
             });

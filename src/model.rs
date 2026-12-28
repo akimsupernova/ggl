@@ -50,6 +50,10 @@ pub fn legacy_artwork_dir() -> PathBuf {
     glib::user_data_dir().join(APP_DIR).join("artwork")
 }
 
+pub fn download_dir() -> PathBuf {
+    glib::home_dir().join("GGL").join("downloads")
+}
+
 pub fn tools_root() -> PathBuf {
     glib::home_dir().join("GGL").join("tools")
 }
@@ -60,14 +64,6 @@ pub fn app_config_dir() -> PathBuf {
 
 pub fn app_data_dir() -> PathBuf {
     glib::user_data_dir().join(APP_DIR)
-}
-
-pub fn downloads_path() -> PathBuf {
-    app_data_dir().join("downloads.json")
-}
-
-pub fn games_root() -> PathBuf {
-    glib::home_dir().join("GGL").join("games")
 }
 
 pub fn log_dir() -> PathBuf {
@@ -117,15 +113,18 @@ fn rebase_path(value: &mut String, old: &Path, new: &Path) -> bool {
     true
 }
 
-fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = fs::read_to_string(path) else {
-        return T::default();
+fn load_json<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<PathBuf>) {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return (T::default(), None),
+        Err(_) => Vec::new(),
     };
-    match serde_json::from_str(&text) {
-        Ok(value) => value,
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => (value, None),
         Err(_) => {
-            let _ = fs::copy(path, path.with_extension("json.broken"));
-            T::default()
+            let backup = path.with_extension(format!("json.broken-{}", now_unix()));
+            let saved = fs::copy(path, &backup).is_ok();
+            (T::default(), saved.then_some(backup))
         }
     }
 }
@@ -159,22 +158,11 @@ pub struct Game {
     pub extra: String,
     pub cover: String,
     pub background: String,
-    pub epic_app: String,
     pub art_checked: bool,
     pub playtime_secs: u64,
     pub launches: u32,
     pub last_played: i64,
     pub session_start: i64,
-}
-
-impl Game {
-    pub fn is_epic(&self) -> bool {
-        !self.epic_app.is_empty()
-    }
-
-    pub fn needs_download(&self) -> bool {
-        self.is_epic() && self.exe.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,7 +181,7 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn load() -> Self {
+    pub fn load() -> (Self, Option<PathBuf>) {
         load_json(&library_path())
     }
 
@@ -254,34 +242,13 @@ impl Library {
             .iter()
             .filter(|g| needle.is_empty() || g.name.to_lowercase().contains(&needle))
             .collect();
-        games.sort_by_key(|g| (Reverse(g.last_played), g.needs_download()));
+        games.sort_by_key(|g| Reverse(g.last_played));
         games.into_iter().map(|g| g.id.clone()).collect()
     }
 
-    pub fn sync_epic(&mut self, owned: &[(String, String)]) -> Vec<String> {
-        let mut added = Vec::new();
-        for (app_name, title) in owned {
-            if self.games.iter().any(|g| g.epic_app == *app_name) {
-                continue;
-            }
-            let id = new_id();
-            self.games.push(Game {
-                id: id.clone(),
-                name: title.clone(),
-                kind: GameKind::Windows,
-                epic_app: app_name.clone(),
-                ..Default::default()
-            });
-            added.push(id);
-        }
-        self.games
-            .retain(|g| !g.needs_download() || owned.iter().any(|(app, _)| *app == g.epic_app));
-        added
-    }
-
-    pub fn drop_uninstalled_epic(&mut self) -> bool {
+    pub fn drop_entries_without_exe(&mut self) -> bool {
         let before = self.games.len();
-        self.games.retain(|g| !g.needs_download());
+        self.games.retain(|g| !g.exe.is_empty());
         self.games.len() != before
     }
 
@@ -355,8 +322,6 @@ pub struct Settings {
     pub fullscreen: bool,
     #[serde(default = "default_true")]
     pub artwork_off: bool,
-    pub install_dir: String,
-    pub epic_cloud_saves: bool,
 }
 
 impl Default for Settings {
@@ -365,19 +330,6 @@ impl Default for Settings {
             default_proton: String::new(),
             fullscreen: false,
             artwork_off: true,
-            install_dir: String::new(),
-            epic_cloud_saves: false,
-        }
-    }
-}
-
-impl Settings {
-    pub fn install_root(&self) -> PathBuf {
-        let dir = self.install_dir.trim();
-        if dir.is_empty() {
-            games_root()
-        } else {
-            PathBuf::from(dir)
         }
     }
 }
@@ -390,7 +342,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn load() -> Self {
+    pub fn load() -> (Self, Option<PathBuf>) {
         load_json(&config_path())
     }
 
@@ -423,10 +375,10 @@ pub fn fmt_when(ts: i64) -> String {
     if then.ymd() == now.ymd() {
         return format!("Today, {clock}");
     }
-    if let Ok(yesterday) = now.add_days(-1) {
-        if then.ymd() == yesterday.ymd() {
-            return format!("Yesterday, {clock}");
-        }
+    if let Ok(yesterday) = now.add_days(-1)
+        && then.ymd() == yesterday.ymd()
+    {
+        return format!("Yesterday, {clock}");
     }
     then.format("%d %b %Y")
         .map(|s| s.to_string())
@@ -476,57 +428,28 @@ mod tests {
     }
 
     #[test]
-    fn sync_epic_adds_new_games_and_drops_missing_ones() {
+    fn entries_without_an_executable_are_dropped_once() {
         let mut local = game("local", "Local game", 0);
         local.exe = "/games/local".into();
-        let mut installed = game("inst", "Installed", 0);
-        installed.epic_app = "inst_app".into();
-        installed.exe = "/games/inst.exe".into();
-        let mut refunded = game("gone", "Refunded", 0);
-        refunded.epic_app = "gone_app".into();
         let mut lib = Library {
-            games: vec![local, installed, refunded],
+            games: vec![local, game("empty", "Never installed", 0)],
             ..Default::default()
         };
-
-        let owned = vec![
-            ("inst_app".to_owned(), "Installed".to_owned()),
-            ("new_app".to_owned(), "New".to_owned()),
-        ];
-        let added = lib.sync_epic(&owned);
-
-        assert_eq!(added.len(), 1);
-        let names: Vec<&str> = lib.games.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(names, ["Local game", "Installed", "New"]);
-        assert!(lib.game(&added[0]).is_some_and(Game::needs_download));
-        assert!(lib.sync_epic(&owned).is_empty());
+        assert!(lib.drop_entries_without_exe());
+        assert_eq!(lib.games.len(), 1);
+        assert_eq!(lib.games[0].id, "local");
+        assert!(!lib.drop_entries_without_exe());
     }
 
     #[test]
-    fn logging_out_keeps_only_installed_epic_games() {
-        let mut installed = game("a", "Installed", 0);
-        installed.epic_app = "a_app".into();
-        installed.exe = "/games/a.exe".into();
-        let mut waiting = game("b", "Waiting", 0);
-        waiting.epic_app = "b_app".into();
-        let mut lib = Library {
-            games: vec![installed, waiting, game("c", "Local", 0)],
-            ..Default::default()
-        };
-        assert!(lib.drop_uninstalled_epic());
-        assert_eq!(lib.games.len(), 2);
-        assert!(!lib.drop_uninstalled_epic());
-    }
-
-    #[test]
-    fn games_to_download_come_last() {
-        let mut waiting = game("w", "Waiting", 0);
-        waiting.epic_app = "w_app".into();
-        let lib = Library {
-            games: vec![waiting, game("p", "Played", 50), game("n", "Never played", 0)],
-            ..Default::default()
-        };
-        assert_eq!(lib.ordered_ids(""), ["p", "n", "w"]);
+    fn files_from_older_releases_still_load() {
+        let lib: Library = serde_json::from_str(
+            r#"{"games":[{"id":"x","name":"N","exe":"/g/n.exe","unknown_field":"y"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(lib.games[0].exe, "/g/n.exe");
+        let settings: Settings = serde_json::from_str(r#"{"unknown_setting":true}"#).unwrap();
+        assert!(settings.artwork_off);
     }
 
     fn game(id: &str, name: &str, last: i64) -> Game {
@@ -608,5 +531,23 @@ mod tests {
         assert!(parsed.artwork_off);
         let enabled: Settings = serde_json::from_str(r#"{"artwork_off": false}"#).unwrap();
         assert!(!enabled.artwork_off);
+    }
+
+    #[test]
+    fn damaged_json_is_backed_up() {
+        let root = std::env::temp_dir().join(format!("ggl-broken-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("test dir");
+        let path = root.join("library.json");
+
+        let (_, backup) = load_json::<Library>(&path);
+        assert!(backup.is_none());
+
+        fs::write(&path, "{broken").expect("write");
+        let (library, backup) = load_json::<Library>(&path);
+        assert!(library.games.is_empty());
+        let backup = backup.expect("backup path");
+        assert_eq!(fs::read_to_string(backup).expect("read backup"), "{broken");
+        let _ = fs::remove_dir_all(&root);
     }
 }

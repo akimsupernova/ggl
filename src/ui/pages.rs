@@ -6,7 +6,7 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use super::widgets::{avatar_widget, clear, cover_widget, framed, glass_entry, icon_pill_button, pick_file, pick_folder, pill_button, text_label};
+use super::widgets::{avatar_widget, clear, cover_widget, framed, glass_entry, icon_pill_button, pick_file, pill_button, text_label};
 use super::net::proton_progress_view;
 use super::App;
 use crate::clean;
@@ -104,11 +104,11 @@ impl App {
                 .filter(|g| g.playtime_secs > 0)
                 .map(|g| (g.name.clone(), g.playtime_secs))
                 .collect();
-            top.sort_by(|a, b| b.1.cmp(&a.1));
+            top.sort_by_key(|(_, secs)| std::cmp::Reverse(*secs));
             top.truncate(5);
             (
                 st.config.profile.clone(),
-                st.library.games.iter().filter(|g| !g.needs_download()).count(),
+                st.library.games.len(),
                 st.library.sessions.len(),
                 st.library.total_playtime(),
                 top,
@@ -177,7 +177,6 @@ impl App {
         head.append(&avatar);
         head.append(&fields);
         page.append(&head);
-        self.append_epic_account(page);
 
         let cards = gtk::Box::builder().spacing(12).homogeneous(true).build();
         cards.append(&stat_card("Total playtime", &model::fmt_duration(total)));
@@ -347,65 +346,8 @@ impl App {
         art_row.append(&art_switch);
         page.append(&art_row);
 
-        let saves_switch = gtk::Switch::builder()
-            .active(self.state.borrow().config.settings.epic_cloud_saves)
-            .valign(gtk::Align::Center)
-            .css_classes(["glass-switch"])
-            .build();
-        let app = Rc::clone(self);
-        saves_switch.connect_active_notify(move |s| {
-            app.state.borrow_mut().config.settings.epic_cloud_saves = s.is_active();
-            app.save_config();
-        });
-        let saves_label = text_label("Sync Epic cloud saves when playing", "row-title");
-        saves_label.set_hexpand(true);
-        let saves_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        saves_row.set_margin_top(6);
-        saves_row.append(&saves_label);
-        saves_row.append(&saves_switch);
-        page.append(&saves_row);
-        self.append_install_dir(page);
         self.append_maintenance(page);
         self.append_about(page);
-    }
-
-    fn append_install_dir(self: &Rc<Self>, page: &gtk::Box) {
-        let label = text_label("DEFAULT INSTALL FOLDER", "field-label");
-        label.set_margin_top(10);
-        page.append(&label);
-
-        let current = self.state.borrow().config.settings.install_root();
-        let entry = glass_entry("/path/to/Games", &current.to_string_lossy());
-        entry.set_editable(false);
-        let browse = pill_button("Browse", "glass-pill");
-        let reset = pill_button("Reset", "glass-pill");
-
-        {
-            let (app, entry) = (Rc::clone(self), entry.clone());
-            browse.connect_clicked(move |_| {
-                let start = app.state.borrow().config.settings.install_root();
-                let (app, entry) = (Rc::clone(&app), entry.clone());
-                pick_folder(&app.window.clone(), "Default install folder", Some(&start), move |path| {
-                    entry.set_text(&path);
-                    app.state.borrow_mut().config.settings.install_dir = path;
-                    app.save_config();
-                });
-            });
-        }
-        {
-            let (app, entry) = (Rc::clone(self), entry.clone());
-            reset.connect_clicked(move |_| {
-                app.state.borrow_mut().config.settings.install_dir = String::new();
-                app.save_config();
-                entry.set_text(&model::games_root().to_string_lossy());
-            });
-        }
-
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.append(&entry);
-        row.append(&browse);
-        row.append(&reset);
-        page.append(&row);
     }
 
     fn append_maintenance(self: &Rc<Self>, page: &gtk::Box) {
@@ -472,10 +414,7 @@ impl App {
 
         let app = Rc::clone(self);
         button.connect_clicked(move |_| {
-            let mut busy: HashSet<String> = {
-                let st = app.state.borrow();
-                st.running.union(&st.launching).cloned().collect()
-            };
+            let mut busy: HashSet<String> = app.state.borrow().running.clone();
             busy.extend(app.art_inflight.borrow().iter().cloned());
             let report = clean::run(&app.state.borrow().library, &busy);
             app.toast(&report.summary());

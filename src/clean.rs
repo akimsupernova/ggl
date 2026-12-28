@@ -38,7 +38,7 @@ fn is_busy(name: &str, busy: &HashSet<String>) -> bool {
 
 fn is_leftover(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    name.ends_with(".json.tmp") || name.ends_with(".json.broken") || name.ends_with(".part")
+    name.ends_with(".json.tmp") || name.ends_with(".part")
 }
 
 fn sweep(dir: &Path, removable: impl Fn(&Path) -> bool, busy: &HashSet<String>, report: &mut Report) {
@@ -142,7 +142,7 @@ mod tests {
 
         let report = clean_in(&library, &busy, &logs, &art, &config, &data);
 
-        assert_eq!(report, Report { files: 7, bytes: 70 });
+        assert_eq!(report, Report { files: 6, bytes: 60 });
         assert!(!logs.join("a.log").exists());
         assert!(!logs.join("a-prefix-exe.log").exists());
         assert!(!logs.join("steam-default.log").exists());
@@ -152,7 +152,7 @@ mod tests {
         assert!(!art.join("gone-cover.jpg").exists());
         assert!(!art.join("gone-cover.part").exists());
         assert!(config.join("config.json").exists());
-        assert!(!config.join("config.json.broken").exists());
+        assert!(config.join("config.json.broken").exists());
         assert!(data.join("library.json").exists());
         assert!(!data.join("library.json.tmp").exists());
 

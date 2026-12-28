@@ -20,8 +20,6 @@ pub struct Request<'a> {
     pub name: &'a str,
     pub want_cover: bool,
     pub want_background: bool,
-    pub cover_urls: &'a [String],
-    pub background_urls: &'a [String],
 }
 
 #[derive(Debug, Default)]
@@ -47,14 +45,13 @@ pub fn fetch(req: &Request) -> Artwork {
     let mut steam: Option<Lookup> = None;
 
     if req.want_cover {
-        art.cover = pick(req, &dir, "cover", req.cover_urls, &COVER_FILES, &mut steam, &mut art.complete);
+        art.cover = pick(req, &dir, "cover", &COVER_FILES, &mut steam, &mut art.complete);
     }
     if req.want_background {
         art.background = pick(
             req,
             &dir,
             "background",
-            req.background_urls,
             &BACKGROUND_FILES,
             &mut steam,
             &mut art.complete,
@@ -67,16 +64,10 @@ fn pick(
     req: &Request,
     dir: &Path,
     kind: &str,
-    urls: &[String],
     steam_files: &[&str],
     steam: &mut Option<Lookup>,
     complete: &mut bool,
 ) -> Option<PathBuf> {
-    for url in urls {
-        if let Some(path) = save(url, dir, req.game_id, kind) {
-            return Some(path);
-        }
-    }
     let lookup = *steam.get_or_insert_with(|| find_steam_app(req.name));
     match lookup {
         Lookup::Offline => {

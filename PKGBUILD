@@ -8,7 +8,6 @@ license=('Apache-2.0')
 depends=('gtk4' 'glibc' 'gcc-libs' 'curl')
 makedepends=('cargo')
 optdepends=(
-  'legendary: log in with Epic Games and download your games'
   'steam: provides official Proton versions'
   'xdg-desktop-portal-gtk: native file chooser dialogs'
   'gamemode: use "gamemoderun" in the command box'

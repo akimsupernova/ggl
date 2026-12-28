@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/997183c7-e3d0-4b19-8db6-74ad5453714d
 ---
 
 A game launcher for Linux, written in Rust with GTK4.
-It runs Windows games through Proton and native Linux games directly.
+It runs local games: Windows games through Proton and native Linux games directly.
 
 ## Features
 
@@ -32,7 +32,6 @@ It runs Windows games through Proton and native Linux games directly.
   `WINEDLLOVERRIDES="dinput8=n,b" gamemoderun`
 - Playtime, launch counter and game history
 - Custom profile: display name, title badge and profile picture
-- Epic Games support through Legendary (install, update, verify/repair game files, and cloud save sync)
 
 ## Privacy
 
@@ -52,9 +51,6 @@ Glassveil Games Launcher is built to stay out of your way and keep your data you
 
 The launcher only talks to the network when you use a feature that needs it:
 
-- **Epic Games** (optional): login, library sync and downloads are handled by
-  [Legendary](https://github.com/legendary-gl/legendary), which talks to Epic directly.
-  The launcher does not see or store your Epic password.
 - **Artwork lookup** (optional, off by default): cover and background images can be fetched from
   the Steam store with `curl` when you enable it in Settings.
 
@@ -62,7 +58,7 @@ The launcher only talks to the network when you use a feature that needs it:
 
 Install needed dep:
 ```bash
-yay -S --needed xdg-desktop-portal-gtk legendary
+yay -S --needed xdg-desktop-portal-gtk
 ```
 
 If you don't have `yay` install:
@@ -96,30 +92,6 @@ makepkg -f
 sudo pacman -U glassveil-games-launcher-*-x86_64.pkg.tar.zst
 ```
 
-## Epic Games
-
-Epic support uses [Legendary](https://github.com/legendary-gl/legendary), make sure you install `legendary`.
-
-1. Open the Profile tab and press **Open Epic login page**.
-2. Sign in, copy the **authorization code** value from the page and paste it into the launcher.
-3. Your games appear in the Library after a short sync.
-
-### Install location
-
-You can change the default folder in **Settings**.
-For the best Proton compatibility, use a Linux filesystem such as ext4, btrfs or xfs.
-
-### Uninstalling Epic games
-
-> [!WARNING]
-> **Uninstalling an Epic game from the launcher permanently deletes the game files from your disk.**
-> This cannot be undone, and you have to download the game again to play it.
-> If you are not sure, **back up your game files first** (and any local save files you care about)
-> before you press Uninstall.
-
-This applies to Epic games only. Games you added manually are never deleted from disk: removing
-one only deletes its Proton prefix, cached artwork and its entry in the library.
-
 ## Keys
 
 | Key | Action |
@@ -131,6 +103,9 @@ one only deletes its Proton prefix, cached artwork and its entry in the library.
 | F11 | Toggle fullscreen |
 | Right-click a tile | Edit or remove the game |
 
+Removing a game never deletes its files from disk. It only deletes its Proton prefix,
+cached artwork and its entry in the library.
+
 ## Command box
 
 Leading `KEY=VALUE` tokens become environment variables. Anything after is
@@ -141,9 +116,9 @@ run as a prefix before the game (or before Proton for Windows games).
 - Config and profile: `~/.config/glassveil-games-launcher/config.json`
 - Library and history: `~/.local/share/glassveil-games-launcher/library.json`
 - Wine prefixes: `~/GGL/prefixes/`
-- Epic game installs: (default `~/GGL/games/`)
 - Downloaded artwork: `~/GGL/artworks/`
 - Game logs: `~/GGL/logs/`
+- Temporary Proton downloads: `~/GGL/downloads/`
 - Proton: drop the extracted folder (for example `proton-wineland-11.0-20261202`) into
   `~/GGL/tools/`
 - Proton is also detected in Steam's `compatibilitytools.d` and `steamapps/common`

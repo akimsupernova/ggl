@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -9,14 +9,13 @@ use crate::model;
 
 const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/nanomatters/proton-salkim/releases/latest";
-const TEMP_DOWNLOAD_DIR: &str = "/tmp/ggl/downloads";
 const V3_FLAGS: [&str; 8] = ["avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseAsset {
     pub name: String,
     pub url: String,
-    pub checksum_url: Option<String>,
+    pub checksum_url: String,
     pub folder_name: String,
 }
 
@@ -26,10 +25,6 @@ pub enum Progress {
     Downloading { name: String, percent: f64 },
     Verifying,
     Extracting,
-}
-
-pub fn temp_dir() -> PathBuf {
-    PathBuf::from(TEMP_DOWNLOAD_DIR)
 }
 
 pub fn supports_x86_64_v3() -> bool {
@@ -112,7 +107,7 @@ fn pick_release_asset(body: &str, want_v3: bool) -> Result<ReleaseAsset, String>
         .filter_map(|item| {
             let name = item.get("name")?.as_str()?;
             let url = item.get("browser_download_url")?.as_str()?;
-            is_match(name).then(|| (name, url))
+            is_match(name).then_some((name, url))
         })
         .next()
         .ok_or_else(|| {
@@ -134,7 +129,8 @@ fn pick_release_asset(body: &str, want_v3: bool) -> Result<ReleaseAsset, String>
         let url = item.get("browser_download_url")?.as_str()?;
         (name == checksum_name || name == format!("{}.sha512sum", chosen.0))
             .then(|| url.to_owned())
-    });
+    })
+    .ok_or_else(|| "The release has no SHA-512 checksum file.".to_owned())?;
 
     Ok(ReleaseAsset {
         name: chosen.0.to_owned(),
@@ -209,12 +205,11 @@ fn download_with_progress(
                 Ok(_) => {}
             }
             let text = String::from_utf8_lossy(&raw);
-            if let Some(percent) = parse_curl_percent(&text) {
-                if (percent - last).abs() >= 0.5 || percent >= 100.0 {
+            if let Some(percent) = parse_curl_percent(&text)
+                && ((percent - last).abs() >= 0.5 || percent >= 100.0) {
                     last = percent;
                     on_percent(percent);
                 }
-            }
         }
     }
 
@@ -293,11 +288,27 @@ fn extract_archive(archive: &Path, tools_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cleanup_temp(archive: &Path, checksum: Option<&Path>) {
-    let _ = fs::remove_file(archive);
-    if let Some(path) = checksum {
-        let _ = fs::remove_file(path);
-    }
+fn install_archive(archive: &Path, tools_dir: &Path, folder_name: &str) -> Result<(), String> {
+    let staging = tools_dir.join(".staging");
+    let _ = fs::remove_dir_all(&staging);
+
+    let result = (|| {
+        extract_archive(archive, &staging)?;
+        let source = staging.join(folder_name);
+        if !source.join("proton").is_file() {
+            return Err("The archive does not contain a Proton build.".to_owned());
+        }
+        let target = tools_dir.join(folder_name);
+        if target.exists() {
+            fs::remove_dir_all(&target)
+                .map_err(|e| format!("Could not remove {}: {e}", target.display()))?;
+        }
+        fs::rename(&source, &target)
+            .map_err(|e| format!("Could not install Proton Wineland: {e}"))
+    })();
+
+    let _ = fs::remove_dir_all(&staging);
+    result
 }
 
 pub fn install_latest_wineland(mut on_progress: impl FnMut(Progress)) -> Result<String, String> {
@@ -312,16 +323,18 @@ pub fn install_latest_wineland(mut on_progress: impl FnMut(Progress)) -> Result<
         return Ok(asset.folder_name);
     }
 
-    let dl_dir = temp_dir();
+    let dl_dir = model::download_dir().join("proton");
+    let _ = fs::remove_dir_all(&dl_dir);
     fs::create_dir_all(&dl_dir)
         .map_err(|e| format!("Could not create {}: {e}", dl_dir.display()))?;
     let archive_path = dl_dir.join(&asset.name);
-    let checksum_path = asset
-        .checksum_url
-        .as_ref()
-        .map(|_| dl_dir.join(format!("{}.sha512sum", asset.folder_name)));
+    let checksum_path = dl_dir.join(format!("{}.sha512sum", asset.folder_name));
 
     let result = (|| {
+        let text = download_small_file(&asset.checksum_url, &checksum_path)?;
+        let expected = parse_expected_sha512(&text)
+            .ok_or_else(|| "The SHA-512 checksum file is not valid.".to_owned())?;
+
         let dl_name = asset.name.clone();
         download_with_progress(&asset.url, &archive_path, |percent| {
             on_progress(Progress::Downloading {
@@ -330,20 +343,15 @@ pub fn install_latest_wineland(mut on_progress: impl FnMut(Progress)) -> Result<
             });
         })?;
 
-        if let (Some(url), Some(path)) = (&asset.checksum_url, &checksum_path) {
-            on_progress(Progress::Verifying);
-            let text = download_small_file(url, path)?;
-            if let Some(expected) = parse_expected_sha512(&text) {
-                verify_sha512(&archive_path, &expected)?;
-            }
-        }
+        on_progress(Progress::Verifying);
+        verify_sha512(&archive_path, &expected)?;
 
         on_progress(Progress::Extracting);
-        extract_archive(&archive_path, &tools_dir)?;
+        install_archive(&archive_path, &tools_dir, &asset.folder_name)?;
         Ok(asset.folder_name.clone())
     })();
 
-    cleanup_temp(&archive_path, checksum_path.as_deref());
+    let _ = fs::remove_dir_all(&dl_dir);
     result
 }
 
@@ -388,13 +396,51 @@ mod tests {
         }"#;
         let v3 = pick_release_asset(json, true).expect("v3 asset");
         assert_eq!(v3.name, "proton-wineland-11.0-20261217-x86_64_v3.tar.xz");
-        assert_eq!(v3.checksum_url.as_deref(), Some("https://example.com/v3.sha512sum"));
+        assert_eq!(v3.checksum_url, "https://example.com/v3.sha512sum");
         assert_eq!(v3.folder_name, "proton-wineland-11.0-20261217-x86_64_v3");
 
         let std = pick_release_asset(json, false).expect("std asset");
         assert_eq!(std.name, "proton-wineland-11.0-20261217-x86_64.tar.xz");
-        assert_eq!(std.checksum_url.as_deref(), Some("https://example.com/std.sha512sum"));
+        assert_eq!(std.checksum_url, "https://example.com/std.sha512sum");
         assert_eq!(std.folder_name, "proton-wineland-11.0-20261217-x86_64");
+    }
+
+    #[test]
+    fn rejects_release_without_checksum() {
+        let json = r#"{"assets": [{
+            "name": "proton-wineland-1-x86_64.tar.xz",
+            "browser_download_url": "https://example.com/std.tar.xz"
+        }]}"#;
+        assert!(pick_release_asset(json, false).is_err());
+    }
+
+    #[test]
+    fn installs_archive_through_staging() {
+        let root = std::env::temp_dir().join(format!("ggl-install-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let build = root.join("src/build");
+        fs::create_dir_all(&build).expect("source dir");
+        fs::write(build.join("proton"), "new").expect("proton file");
+        let archive = root.join("build.tar");
+        let status = Command::new("tar")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(root.join("src"))
+            .arg("build")
+            .status()
+            .expect("tar");
+        assert!(status.success());
+
+        let tools = root.join("tools");
+        fs::create_dir_all(tools.join("build")).expect("partial install");
+        install_archive(&archive, &tools, "build").expect("install");
+        assert!(tools.join("build/proton").is_file());
+        assert!(!tools.join(".staging").exists());
+
+        assert!(install_archive(&archive, &tools, "missing").is_err());
+        assert!(!tools.join("missing").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
