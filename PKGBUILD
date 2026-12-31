@@ -1,7 +1,7 @@
 # Maintainer: Akim
 pkgname=glassveil-games-launcher
 pkgver=0.2.10
-pkgrel=1
+pkgrel=2
 pkgdesc='Glassy console-style launcher for Proton and native Linux games'
 arch=('x86_64')
 license=('Apache-2.0')

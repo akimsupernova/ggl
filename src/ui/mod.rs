@@ -1329,6 +1329,7 @@ impl App {
                 launcher::watch(id.clone(), name, started, None, model::log_path(&id), self.tx.clone());
             } else {
                 st.library.set_session_start(&id, 0);
+                std::thread::spawn(move || launcher::notify_shell("stopped", &id));
             }
         }
         let _ = st.library.save();

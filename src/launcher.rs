@@ -419,6 +419,15 @@ pub fn stop(game_id: &str) {
     });
 }
 
+pub fn notify_shell(action: &str, game_id: &str) {
+    let _ = Command::new("qs")
+        .args(["ipc", "call", "gamemode", action, game_id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 pub fn watch(
     game_id: String,
     game_name: String,
@@ -428,6 +437,7 @@ pub fn watch(
     tx: async_channel::Sender<Event>,
 ) {
     std::thread::spawn(move || {
+        notify_shell("started", &game_id);
         let mut code = None;
         let mut last_alive = model::now_unix();
         let mut quiet_polls = 0;
@@ -454,6 +464,7 @@ pub fn watch(
             }
             std::thread::sleep(Duration::from_secs(1));
         }
+        notify_shell("stopped", &game_id);
         let _ = tx.send_blocking(Event::Exited {
             game_id,
             game_name,
