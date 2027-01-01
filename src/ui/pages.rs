@@ -20,7 +20,7 @@ const SUPPORT_KOFI: &str = "https://ko-fi.com/akimpng";
 const ICON_PATREON: &[u8] = include_bytes!("../../assets/patreon.png");
 const ICON_KOFI: &[u8] = include_bytes!("../../assets/kofi.png");
 
-fn panel(title: &str, description: &str) -> gtk::Box {
+pub(super) fn panel(title: &str, description: &str) -> gtk::Box {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.append(&text_label(title, "profile-name"));
     let about = text_label(description, "profile-subtitle");
@@ -29,7 +29,7 @@ fn panel(title: &str, description: &str) -> gtk::Box {
     page
 }
 
-fn toggle_row(title: &str, description: &str, active: bool) -> (gtk::Box, gtk::Switch) {
+pub(super) fn toggle_row(title: &str, description: &str, active: bool) -> (gtk::Box, gtk::Switch) {
     let switch = gtk::Switch::builder()
         .active(active)
         .valign(gtk::Align::Center)
@@ -322,7 +322,7 @@ impl App {
         clear(root);
         root.add_css_class("profile-page");
 
-        let themes = panel("Themes", "Customize how the launcher looks.");
+        let themes = panel("Themes", "Customize how the launcher looks");
         themes.append(&text_label("Accent color", "row-title"));
         let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let current_accent = self.state.borrow().config.settings.accent.clone();
@@ -353,7 +353,7 @@ impl App {
         };
         let (row, switch) = toggle_row(
             "Smooth animations",
-            "Fluid transitions for the shelf and pages.",
+            "Fluid transitions for the shelf and pages",
             animations,
         );
         let app = Rc::clone(self);
@@ -365,7 +365,7 @@ impl App {
         themes.append(&row);
         let (row, switch) = toggle_row(
             "Bold focus rings",
-            "Make keyboard focus easier to see.",
+            "Make keyboard focus easier to see",
             focus_rings,
         );
         let app = Rc::clone(self);
@@ -376,10 +376,10 @@ impl App {
         });
         themes.append(&row);
 
-        let proton = panel("Proton", "Choose and install the runtime for Windows games.");
-        let general = panel("General", "Startup and artwork behavior.");
-        let maintenance = panel("Maintenance", "Clear play history and unused files.");
-        let about = panel("About", "Version and ways to support the project.");
+        let proton = panel("Proton", "Choose and install the runtime for Windows games");
+        let general = panel("General", "Startup and artwork behavior");
+        let maintenance = panel("Maintenance", "Clear play history and unused files");
+        let about = panel("About", "Version and ways to support this project");
 
         let page = &proton;
         let protons = self.protons.borrow().clone();
@@ -476,7 +476,7 @@ impl App {
         };
         let (row, switch) = toggle_row(
             "Start in fullscreen",
-            "Open the launcher covering the whole screen.",
+            "Launch in fullscreen",
             fullscreen,
         );
         let app = Rc::clone(self);
@@ -487,7 +487,7 @@ impl App {
         general.append(&row);
         let (row, switch) = toggle_row(
             "Auto fill artwork",
-            "Fetch missing covers and backgrounds.",
+            "Fetch missing covers and backgrounds",
             artwork,
         );
         let app = Rc::clone(self);

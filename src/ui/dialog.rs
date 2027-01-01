@@ -6,8 +6,9 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-use super::widgets::{glass_entry, pick_file, pill_button, text_label};
-use super::App;
+use super::pages::{panel, toggle_row};
+use super::widgets::{clear, cover_widget, framed, glass_entry, load_texture, pick_file, pill_button, text_label};
+use super::{App, CARD_HEIGHT, CARD_WIDTH};
 use crate::artwork;
 use crate::model::{self, Game, GameKind};
 
@@ -33,16 +34,9 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         .modal(true)
         .decorated(false)
         .resizable(false)
-        .default_width(580)
+        .default_width(CARD_WIDTH)
         .css_classes(["glassveil-dialog"])
         .build();
-
-    let heading = text_label(if editing { "Edit game" } else { "Add game" }, "dialog-title");
-    heading.set_hexpand(true);
-    let head_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    head_row.append(&heading);
-    let handle = gtk::WindowHandle::new();
-    handle.set_child(Some(&head_row));
 
     let name = glass_entry("Game name", &base.name);
 
@@ -78,13 +72,27 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     if let Some(index) = proton_names.iter().position(|n| *n == base.proton) {
         proton_drop.set_selected(index as u32 + 1);
     }
-    let proton_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    proton_box.append(&text_label("PROTON VERSION", "field-label"));
-    proton_box.append(&proton_drop);
-    proton_box.set_sensitive(kind_windows.is_active());
+    let displays: Vec<(&str, gtk::ToggleButton)> = [("", "Auto"), ("wayland", "Wayland"), ("xwayland", "XWayland")]
+        .into_iter()
+        .map(|(value, label)| {
+            let button = gtk::ToggleButton::builder()
+                .label(label)
+                .focus_on_click(false)
+                .css_classes(["glass-pill"])
+                .build();
+            (value, button)
+        })
+        .collect();
+    let display_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    for (value, button) in &displays {
+        button.set_group(displays.first().map(|(_, first)| first).filter(|first| *first != button));
+        button.set_active(*value == base.display);
+        display_row.append(button);
+    }
+    if !displays.iter().any(|(_, button)| button.is_active())
+        && let Some((_, auto)) = displays.first()
     {
-        let proton_box = proton_box.clone();
-        kind_windows.connect_toggled(move |b| proton_box.set_sensitive(b.is_active()));
+        auto.set_active(true);
     }
 
     let extra = glass_entry(r#"Enter a command..."#, &base.extra);
@@ -95,6 +103,8 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
 
     let error = text_label("", "dialog-error");
     error.set_wrap(true);
+    error.set_hexpand(true);
+    error.set_max_width_chars(40);
 
     {
         let (dialog, exe, name) = (dialog.clone(), exe.clone(), name.clone());
@@ -133,10 +143,94 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         });
     }
 
+    let switch_for = |title: &str, description: &str, active: bool, program: Option<&str>| {
+        let missing = program.is_some_and(|p| glib::find_program_in_path(p).is_none());
+        let description = if missing { "Not installed on this system." } else { description };
+        let (row, switch) = toggle_row(title, description, active);
+        row.set_sensitive(!missing);
+        (row, switch)
+    };
+    let (mangohud_row, mangohud) = switch_for(
+        "MangoHud",
+        "Show FPS and hardware usage in game",
+        base.mangohud,
+        Some("mangohud"),
+    );
+    let (gamemode_row, gamemode) = switch_for(
+        "GameMode",
+        "Ask system to prioritize the game",
+        base.gamemode,
+        Some("gamemoderun"),
+    );
+    let (hud_row, hud) = switch_for("Wineland HUD", "Built-in overlay of Proton Wineland", base.hud, None);
+    let (wined3d_row, wined3d) = switch_for("WineD3D", "Use OpenGL instead of DXVK for old games", base.wined3d, None);
+    let (log_row, proton_log) = switch_for("Proton log", "Write a debug log to ~/GGL/logs", base.proton_log, None);
+
+    let general = panel("General", "Name and executable of the game");
+    general.append(&text_label("Name", "row-title"));
+    general.append(&name);
+    general.append(&text_label("Type", "row-title"));
+    general.append(&kind_row);
+    general.append(&text_label("Executable", "row-title"));
+    general.append(&browse_row(&exe, &exe_browse));
+
+    let runtime = panel("Runtime", "Proton, display server and launch command");
+    let proton_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    proton_box.append(&text_label("Proton version", "row-title"));
+    proton_box.append(&proton_drop);
+    proton_box.append(&text_label("Display", "row-title"));
+    proton_box.append(&display_row);
+    runtime.append(&proton_box);
+    runtime.append(&text_label("Env / command", "row-title"));
+    runtime.append(&extra);
+
+    let options = panel("Options", "Switches applied when the game starts");
+    for row in [&mangohud_row, &gamemode_row, &hud_row, &wined3d_row, &log_row] {
+        options.append(row);
+    }
+
+    let windows_only = [proton_box.clone(), hud_row, wined3d_row, log_row];
+    let show_windows_only = move |visible: bool| {
+        for widget in &windows_only {
+            widget.set_visible(visible);
+        }
+    };
+    show_windows_only(kind_windows.is_active());
+    kind_windows.connect_toggled(move |b| show_windows_only(b.is_active()));
+
+    let artwork_page = panel("Artwork", "Cover and background");
+    for (title, entry, browse, width, height) in [
+        ("Cover", &cover, &cover_browse, 72, 72),
+        ("Background", &background, &background_browse, 128, 72),
+    ] {
+        let preview = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        preview.set_valign(gtk::Align::End);
+        let refresh = {
+            let preview = preview.clone();
+            move |path: &str| {
+                clear(&preview);
+                let thumb = framed(&cover_widget(load_texture(path).as_ref(), ""), width, height);
+                thumb.add_css_class("thumb");
+                preview.append(&thumb);
+            }
+        };
+        refresh(&entry.text());
+        entry.connect_changed(move |entry| refresh(&entry.text()));
+        let field = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        field.set_hexpand(true);
+        field.set_valign(gtk::Align::Center);
+        field.append(&text_label(title, "row-title"));
+        field.append(&browse_row(entry, browse));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+        row.append(&preview);
+        row.append(&field);
+        artwork_page.append(&row);
+    }
+
     let save = pill_button("Save", "launch-pill");
     let cancel = pill_button("Cancel", "glass-pill");
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    actions.set_margin_top(-6);
+    actions.add_css_class("dialog-actions");
     if editing {
         let delete = pill_button("Remove", "danger-pill");
         let armed = Rc::new(Cell::new(false));
@@ -161,6 +255,7 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
     }
     if editing && base.kind == GameKind::Windows && !base.exe.is_empty() {
         let run_exe = pill_button("Run exe on prefix", "glass-pill");
+        run_exe.set_halign(gtk::Align::Start);
         let (app, id, weak) = (Rc::clone(app), base.id.clone(), dialog.downgrade());
         run_exe.connect_clicked(move |_| {
             let Some(dialog) = weak.upgrade() else { return };
@@ -172,9 +267,9 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
                 }
             });
         });
-        actions.append(&run_exe);
+        runtime.append(&run_exe);
     }
-    actions.append(&gtk::Box::builder().hexpand(true).build());
+    actions.append(&error);
     actions.append(&cancel);
     actions.append(&save);
 
@@ -183,6 +278,9 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         let (name, exe, extra) = (name.clone(), exe.clone(), extra.clone());
         let (cover, background, error) = (cover.clone(), background.clone(), error.clone());
         let windows = kind_windows.clone();
+        let displays = displays.clone();
+        let (mangohud, gamemode, hud) = (mangohud.clone(), gamemode.clone(), hud.clone());
+        let (wined3d, proton_log) = (wined3d.clone(), proton_log.clone());
         let (proton_drop, proton_names) = (proton_drop.clone(), Rc::clone(&proton_names));
         save.connect_clicked(move |_| {
             let name_text = name.text().trim().to_owned();
@@ -215,6 +313,16 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             game.extra = extra.text().trim().to_owned();
             game.cover = cover.text().trim().to_owned();
             game.background = background.text().trim().to_owned();
+            game.display = displays
+                .iter()
+                .find(|(_, button)| button.is_active())
+                .map(|(value, _)| (*value).to_owned())
+                .unwrap_or_default();
+            game.mangohud = mangohud.is_active();
+            game.gamemode = gamemode.is_active();
+            game.hud = hud.is_active();
+            game.wined3d = wined3d.is_active();
+            game.proton_log = proton_log.is_active();
             let art_inputs_changed = game.name != base.name
                 || (game.cover.is_empty() && !base.cover.is_empty())
                 || (game.background.is_empty() && !base.background.is_empty());
@@ -251,25 +359,6 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
         });
     }
     dialog.add_controller(keys);
-
-    let card = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
-        .css_classes(["glass-card"])
-        .build();
-    card.append(&text_label("NAME", "field-label"));
-    card.append(&name);
-    card.append(&text_label("TYPE", "field-label"));
-    card.append(&kind_row);
-    card.append(&text_label("EXECUTABLE", "field-label"));
-    card.append(&browse_row(&exe, &exe_browse));
-    card.append(&proton_box);
-    card.append(&text_label("ENV / COMMAND", "field-label"));
-    card.append(&extra);
-    card.append(&text_label("COVER", "field-label"));
-    card.append(&browse_row(&cover, &cover_browse));
-    card.append(&text_label("BACKGROUND", "field-label"));
-    card.append(&browse_row(&background, &background_browse));
 
     let autofill = pill_button("Auto fill artwork", "glass-pill");
     autofill.set_halign(gtk::Align::Start);
@@ -335,20 +424,60 @@ pub fn open(app: &Rc<App>, game_id: Option<&str>) {
             });
         });
     }
-    card.append(&autofill);
+    artwork_page.append(&autofill);
 
-    let root = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .margin_top(22)
-        .margin_bottom(22)
-        .margin_start(22)
-        .margin_end(22)
+    let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    sidebar.add_css_class("side-bar");
+    let heading = text_label(if editing { "Edit game" } else { "Add game" }, "dialog-title");
+    heading.set_margin_start(10);
+    heading.set_margin_bottom(10);
+    let handle = gtk::WindowHandle::new();
+    handle.set_child(Some(&heading));
+    sidebar.append(&handle);
+
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["profile-body"])
         .build();
-    root.append(&handle);
-    root.append(&card);
-    root.append(&error);
-    root.append(&actions);
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (id, title, icon, content) in [
+        ("general", "General", "applications-games-symbolic", &general),
+        ("runtime", "Runtime", "system-run-symbolic", &runtime),
+        ("options", "Options", "preferences-system-symbolic", &options),
+        ("artwork", "Artwork", "image-x-generic-symbolic", &artwork_page),
+    ] {
+        stack.add_named(content, Some(id));
+        let label = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        label.append(&gtk::Image::from_icon_name(icon));
+        label.append(&gtk::Label::new(Some(title)));
+        let item = gtk::ToggleButton::builder()
+            .child(&label)
+            .css_classes(["side-item"])
+            .build();
+        item.set_group(first.as_ref());
+        item.set_active(first.is_none());
+        let stack = stack.clone();
+        item.connect_toggled(move |button| {
+            if button.is_active() {
+                stack.set_visible_child_name(id);
+            }
+        });
+        sidebar.append(&item);
+        first.get_or_insert(item);
+    }
+
+    let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    main.append(&stack);
+    main.append(&actions);
+    let root = gtk::Box::builder()
+        .height_request(CARD_HEIGHT + 40)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["dialog-card"])
+        .build();
+    root.append(&sidebar);
+    root.append(&main);
 
     dialog.set_child(Some(&root));
     dialog.present();

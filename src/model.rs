@@ -163,6 +163,12 @@ pub struct Game {
     pub launches: u32,
     pub last_played: i64,
     pub session_start: i64,
+    pub display: String,
+    pub mangohud: bool,
+    pub gamemode: bool,
+    pub hud: bool,
+    pub wined3d: bool,
+    pub proton_log: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

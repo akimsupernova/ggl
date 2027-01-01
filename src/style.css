@@ -6,10 +6,10 @@ window.glassveil {
 }
 
 window.glassveil-dialog {
-  background-color: transparent;
+  background-color: #10131c;
   background-image: none;
-  border-radius: 0px;
-  backdrop-filter: blur(20px);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 label {
@@ -432,3 +432,4 @@ button.swatch-red { background-color: #f0424f; }
 button.swatch-purple { background-color: #a970ff; }
 button.swatch-cyan { background-color: #2fd6e8; }
 .frost-content.profile-page.history-page { padding: 22px 28px; }
+.dialog-actions { padding: 0 28px 20px 28px; }

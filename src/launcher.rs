@@ -170,6 +170,40 @@ pub fn parse_extra(input: &str) -> Result<(Vec<(String, String)>, Vec<String>), 
     Ok((vars, prefix))
 }
 
+fn tweak_vars(game: &Game) -> Vec<(String, String)> {
+    if game.kind != GameKind::Windows {
+        return Vec::new();
+    }
+    let wayland = match game.display.as_str() {
+        "wayland" => Some("1"),
+        "xwayland" => Some("0"),
+        _ => None,
+    };
+    [
+        ("PROTON_ENABLE_WAYLAND", wayland),
+        ("PROTON_HUD", game.hud.then_some("2")),
+        ("PROTON_USE_WINED3D", game.wined3d.then_some("1")),
+        ("PROTON_LOG", game.proton_log.then_some("1")),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| value.map(|v| (key.to_owned(), v.to_owned())))
+    .collect()
+}
+
+fn with_wrappers(game: &Game, prefix: Vec<String>) -> Vec<String> {
+    let mut argv: Vec<String> = [(game.gamemode, "gamemoderun"), (game.mangohud, "mangohud")]
+        .into_iter()
+        .filter(|(enabled, program)| {
+            *enabled
+                && !prefix.iter().any(|token| token == program)
+                && glib::find_program_in_path(program).is_some()
+        })
+        .map(|(_, program)| program.to_owned())
+        .collect();
+    argv.extend(prefix);
+    argv
+}
+
 fn legacy_prefixes(game_id: &str) -> Vec<PathBuf> {
     if model::prefix_path(game_id).is_none() {
         return Vec::new();
@@ -265,8 +299,8 @@ pub fn launch(
     let (user_vars, prefix) =
         parse_extra(&game.extra).map_err(|e| format!("Invalid command line: {e}"))?;
 
-    let mut argv: Vec<String> = prefix;
-    let mut envs: Vec<(String, String)> = Vec::new();
+    let mut argv = with_wrappers(game, prefix);
+    let mut envs = tweak_vars(game);
 
     match game.kind {
         GameKind::Windows => {
@@ -338,6 +372,7 @@ pub fn run_in_prefix(
     let (user_vars, _command_prefix) =
         parse_extra(&game.extra).map_err(|e| format!("Invalid command line: {e}"))?;
     let (proton, mut envs) = windows_runtime(game, protons, default_proton)?;
+    envs.extend(tweak_vars(game));
     envs.extend(user_vars);
 
     let argv = vec![proton, "run".to_owned(), exe.to_owned()];
