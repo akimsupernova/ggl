@@ -313,12 +313,6 @@ progressbar.glass-bar progress {
 }
 .thumb { border-radius: 12px; }
 
-.stat-card {
-  background-color: rgba(255, 255, 255, 0.10);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 18px;
-  padding: 14px 18px;
-}
 
 .dialog-title { font-size: 22px; font-weight: 800; }
 .dialog-error { font-size: 12px; font-weight: 700; color: #ffd0d0; }
@@ -364,3 +358,77 @@ progressbar.glass-bar progress {
   padding: 22px;
 }
 
+
+.frost-content.profile-page {
+  padding: 0;
+  background-color: #10131c;
+}
+.profile-fade {
+  background-image: linear-gradient(to bottom, transparent 45%, rgba(16, 19, 28, 0.60) 75%, #10131c);
+}
+.profile-body { padding: 14px 28px 28px 28px; }
+.profile-name { font-size: 24px; font-weight: 800; }
+.profile-subtitle { font-size: 13px; opacity: 0.6; }
+button.avatar-button {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+}
+button.avatar-button:hover { filter: brightness(1.15); }
+button.avatar-button:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+.games-chip {
+  padding: 5px 16px 5px 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+.chip-thumb {
+  border-radius: 999px;
+  border: 2px solid #10131c;
+}
+.chip-label { margin-left: 10px; font-size: 13px; font-weight: 700; }
+.profile-body separator { background-color: rgba(255, 255, 255, 0.12); }
+.section-heading { font-size: 16px; font-weight: 800; }
+.profile-page dropdown.glass-drop popover.background > contents { background-color: #1b2030; }
+.side-bar {
+  min-width: 160px;
+  padding: 18px 12px;
+  background-color: rgba(255, 255, 255, 0.05);
+  border-right: 1px solid rgba(255, 255, 255, 0.10);
+}
+.side-item {
+  border-radius: 999px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  text-shadow: none;
+  color: #ffffff;
+}
+.side-item:hover { background-color: rgba(255, 255, 255, 0.08); }
+.side-item:checked { background-color: rgba(255, 255, 255, 0.12); }
+button.swatch {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-image: none;
+  background-clip: padding-box;
+  box-shadow: none;
+}
+button.swatch:checked { border-color: #ffffff; }
+button.swatch-white { background-color: #ffffff; }
+button.swatch-coral { background-color: #ff7a66; }
+button.swatch-blue { background-color: #3d8bff; }
+button.swatch-green { background-color: #2fd07a; }
+button.swatch-yellow { background-color: #ffd43b; }
+button.swatch-orange { background-color: #ff922b; }
+button.swatch-red { background-color: #f0424f; }
+button.swatch-purple { background-color: #a970ff; }
+button.swatch-cyan { background-color: #2fd6e8; }
+.frost-content.profile-page.history-page { padding: 22px 28px; }

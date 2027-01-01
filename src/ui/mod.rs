@@ -3,6 +3,7 @@ mod fade;
 mod net;
 mod pages;
 mod smooth;
+mod theme;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -21,7 +22,7 @@ use crate::notify;
 use crate::proton_dl;
 use crate::tray::{self, TrayEvent, TrayHandle};
 use net::NetEvent;
-use widgets::{avatar_widget, clear, cover_widget, framed, pill_button, text_label};
+use widgets::{avatar_widget, clear, cover_widget, framed, pick_file, pill_button, text_label};
 
 pub const APP_ID: &str = "dev.glassveil.GamesLauncher";
 const CSS: &str = include_str!("../style.css");
@@ -51,6 +52,8 @@ const SHELF_SPACING: i32 = 16;
 const SHELF_MARGIN: i32 = 6;
 const SHELF_SPRING: f64 = 30.0;
 const SHELF_BIAS_DECAY: f64 = 14.0;
+const CARD_WIDTH: i32 = 680;
+const CARD_HEIGHT: i32 = 400;
 
 #[derive(Default)]
 struct ShelfMotion {
@@ -135,7 +138,7 @@ struct Widgets {
     stat_launches: gtk::Label,
     play_btn: gtk::Button,
     edit_btn: gtk::Button,
-    add_btn: gtk::Button,
+    run_exe_btn: gtk::Button,
     search: gtk::SearchEntry,
     recent_box: gtk::Box,
     profile_box: gtk::Box,
@@ -162,6 +165,9 @@ pub struct App {
     bg_current: RefCell<String>,
     toast_seq: Cell<u32>,
     shelf_motion: RefCell<ShelfMotion>,
+    theme: gtk::CssProvider,
+    system_animations: bool,
+    settings_section: RefCell<String>,
     w: Widgets,
 }
 
@@ -212,15 +218,17 @@ fn frosted(content: &gtk::Box) -> (gtk::Overlay, gtk::Fixed, gtk::Picture) {
     let frame = gtk::Overlay::builder()
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Start)
-        .width_request(860)
+        .width_request(CARD_WIDTH)
         .margin_top(24)
         .margin_bottom(24)
         .css_classes(["frost-frame"])
         .build();
     frame.set_child(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
     frame.add_overlay(&fixed);
-    frame.add_overlay(content);
-    frame.set_measure_overlay(content, true);
+    let scroll = fading_scrolled_page(content);
+    scroll.set_height_request(CARD_HEIGHT);
+    frame.add_overlay(&scroll);
+    frame.set_measure_overlay(&scroll, true);
     frame.set_overflow(gtk::Overflow::Hidden);
     (frame, fixed, backdrop)
 }
@@ -354,11 +362,11 @@ impl Widgets {
 
         let play_btn = pill_button("PLAY", "launch-pill");
         let edit_btn = pill_button("Edit", "glass-pill");
-        let add_btn = pill_button("+ Add game", "glass-pill");
+        let run_exe_btn = pill_button("Run exe", "glass-pill");
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         buttons.append(&play_btn);
         buttons.append(&edit_btn);
-        buttons.append(&add_btn);
+        buttons.append(&run_exe_btn);
 
         let info_left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -401,7 +409,9 @@ impl Widgets {
         let recent = frosted(&recent_box);
         let profile_card = frosted(&profile_box);
         let settings = frosted(&settings_box);
-        stack.add_named(&fading_scrolled_page(&recent.0), Some("recent"));
+        recent_box.add_css_class("profile-page");
+        recent_box.add_css_class("history-page");
+        stack.add_named(&scrolled_page(&recent.0), Some("recent"));
         stack.add_named(&scrolled_page(&profile_card.0), Some("profile"));
         stack.add_named(&scrolled_page(&settings.0), Some("settings"));
 
@@ -466,7 +476,7 @@ impl Widgets {
             stat_launches,
             play_btn,
             edit_btn,
-            add_btn,
+            run_exe_btn,
             search,
             recent_box,
             profile_box,
@@ -529,9 +539,14 @@ pub fn build(gtk_app: &gtk::Application) {
         bg_current: RefCell::new(String::new()),
         toast_seq: Cell::new(0),
         shelf_motion: RefCell::new(ShelfMotion::default()),
+        theme: gtk::CssProvider::new(),
+        system_animations: gtk::Settings::default()
+            .is_none_or(|settings| settings.is_gtk_enable_animations()),
+        settings_section: RefCell::new("themes".to_owned()),
         w: widgets,
     });
 
+    app.apply_theme();
     app.connect_signals();
     app.adopt_running();
     app.refresh_all();
@@ -598,7 +613,7 @@ impl App {
         });
 
         let app = Rc::clone(self);
-        self.w.add_btn.connect_clicked(move |_| dialog::open(&app, None));
+        self.w.run_exe_btn.connect_clicked(move |_| app.pick_exe_for_selected());
 
         let app = Rc::clone(self);
         self.w.search.connect_search_changed(move |entry| {
@@ -935,7 +950,21 @@ impl App {
         self.scroll_to_selected();
     }
 
+    fn apply_theme(&self) {
+        let st = self.state.borrow();
+        theme::apply(&self.theme, &st.config.settings);
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_enable_animations(
+                self.system_animations && st.config.settings.animations,
+            );
+        }
+    }
+
     fn animate_shelf(self: &Rc<Self>) {
+        if gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations()) {
+            self.snap_shelf();
+            return;
+        }
         let Some(index) = self.selected_tile_index() else {
             return;
         };
@@ -1039,6 +1068,10 @@ impl App {
         w.stats_row.set_visible(has_game);
         w.play_btn.set_visible(has_game);
         w.edit_btn.set_visible(has_game);
+        w.run_exe_btn.set_visible(
+            game.as_ref()
+                .is_some_and(|g| g.kind == GameKind::Windows && !g.exe.is_empty()),
+        );
 
         let Some(game) = game else {
             w.title.set_text("Your library is empty");
@@ -1218,6 +1251,19 @@ impl App {
             }
         }
         self.update_info();
+    }
+
+    fn pick_exe_for_selected(self: &Rc<Self>) {
+        let Some(id) = self.state.borrow().selected.clone() else {
+            return;
+        };
+        let app = Rc::clone(self);
+        pick_file(
+            &self.window,
+            "Select the exe to run on the prefix",
+            false,
+            move |path| app.run_in_prefix(&id, &path),
+        );
     }
 
     pub fn run_in_prefix(self: &Rc<Self>, id: &str, exe: &str) {

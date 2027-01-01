@@ -322,6 +322,9 @@ pub struct Settings {
     pub fullscreen: bool,
     #[serde(default = "default_true")]
     pub artwork_off: bool,
+    pub accent: String,
+    pub animations: bool,
+    pub focus_rings: bool,
 }
 
 impl Default for Settings {
@@ -330,6 +333,9 @@ impl Default for Settings {
             default_proton: String::new(),
             fullscreen: false,
             artwork_off: true,
+            accent: "White".into(),
+            animations: true,
+            focus_rings: false,
         }
     }
 }
