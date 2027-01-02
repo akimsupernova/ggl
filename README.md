@@ -24,9 +24,6 @@
 
 ---
 
-A game launcher for Linux, written in Rust with GTK4.
-It runs local games: Windows games through Proton and native Linux games directly.
-
 ## Features
 
 - Run Windows games through any installed Proton, and native Linux games without Proton
